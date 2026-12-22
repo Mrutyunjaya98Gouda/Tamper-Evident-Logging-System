@@ -1,6 +1,6 @@
 # tamperlog
 
-An append-only audit log for Python. If anyone changes, removes, reorders or inserts an entry, verification fails.
+An append-only audit log for Python. If anyone without the key changes, removes, reorders or inserts an entry, verification fails. To notice that the whole log was put back to an earlier state, you also need [a copy of a head stored elsewhere](#what-it-detects).
 
 [![CI](https://github.com/Mrutyunjaya98Gouda/Tamper-Evident-Logging-System/actions/workflows/ci.yml/badge.svg)](https://github.com/Mrutyunjaya98Gouda/Tamper-Evident-Logging-System/actions/workflows/ci.yml)
 
@@ -9,6 +9,9 @@ The core has no dependencies. It runs on Linux and macOS with Python 3.11 or lat
 ## Try it
 
 ```bash
+git clone https://github.com/Mrutyunjaya98Gouda/Tamper-Evident-Logging-System.git
+cd Tamper-Evident-Logging-System
+python3 -m venv .venv && . .venv/bin/activate
 pip install '.[signing]'
 mkdir -p logs
 tamperlog init logs/audit.log --key-dir ~/.tamperlog --sign
@@ -25,7 +28,7 @@ From Python:
 from tamperlog import TamperEvidentLog
 from tamperlog.keys import load_mac_key
 
-log = TamperEvidentLog.open("logs/audit.log", load_mac_key("mac.key"))
+log = TamperEvidentLog.open("logs/audit.log", load_mac_key("/path/to/mac.key"))
 log.append("PAYMENT", "alice", "Paid invoice 42", {"amount": "10.00"})
 assert log.verify().valid
 ```
@@ -65,8 +68,9 @@ tamperlog verify logs/audit.log --key ~/.tamperlog/mac.key --anchor anchors/1766
 - The head can also carry an Ed25519 signature. An auditor can then verify the whole log with the public key, and cannot write to it.
 - `append` returns only when both the entry and the head are on disk. An interrupted write is repaired on the next start.
 - A file lock lets several processes on one machine write to the same log. Do not use it on a network drive.
+- Entries are compared with their hash when they are read. A running process never returns an entry that was changed on disk.
 
-The file format is described in [docs/FORMAT.md](docs/FORMAT.md).
+The file format is described in [docs/FORMAT.md](docs/FORMAT.md), with test vectors for other implementations.
 
 ## REST API
 
@@ -88,9 +92,9 @@ The server listens on `127.0.0.1`. To offer it to other machines, put it behind 
 
 ## Speed
 
-On a 2-core cloud machine with an SSD, `benchmarks/bench.py 20000` measured about 1,600 appends a second, each one flushed to disk, and about 34,000 verified entries a second. Your numbers depend mostly on the disk.
+On a 4-core cloud machine (Xeon at 2.1 GHz, ext4), `benchmarks/bench.py 20000` measured about 650 appends a second, each one flushed to disk, and about 24,000 verified entries a second. Your numbers depend mostly on the disk.
 
-Memory use is about 260 bytes for each entry, for proofs and lookups.
+Memory use is about 240 bytes for each entry, for proofs and lookups.
 
 ## Development
 
@@ -100,7 +104,7 @@ pytest
 ruff check . && ruff format --check .
 ```
 
-The tests cover the published Certificate Transparency vectors, every single-byte change, writers that are killed halfway, and four processes writing at once.
+The tests cover the published Certificate Transparency vectors, random single-byte changes, writers that are killed halfway, four processes writing at once, and an audit during writes. A second implementation of [the file format](docs/FORMAT.md) checks the files without using the package.
 
 **Version 1 logs cannot be read by version 2.** See [CHANGELOG.md](CHANGELOG.md).
 
