@@ -4,7 +4,7 @@ An append-only audit log for Python. If anyone without the key changes, removes,
 
 [![CI](https://github.com/Mrutyunjaya98Gouda/Tamper-Evident-Logging-System/actions/workflows/ci.yml/badge.svg)](https://github.com/Mrutyunjaya98Gouda/Tamper-Evident-Logging-System/actions/workflows/ci.yml)
 
-The core has no dependencies. It runs on Linux and macOS with Python 3.11 or later.
+The core has no dependencies. It runs on Linux and Intel Macs with Python 3.11 or later. It has not been tested on Apple silicon.
 
 ## Try it
 

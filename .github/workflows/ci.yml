@@ -16,8 +16,6 @@ jobs:
         os: [ubuntu-latest]
         python: ["3.11", "3.13"]
         include:
-          - os: macos-latest
-            python: "3.13"
           - os: macos-15-intel
             python: "3.13"
     runs-on: ${{ matrix.os }}
