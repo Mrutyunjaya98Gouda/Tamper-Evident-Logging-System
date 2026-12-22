@@ -1,0 +1,135 @@
+"""Command line interface."""
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+from . import keys
+from .log import IntegrityError, TamperEvidentLog
+from .records import FormatError, Head
+from .verify import head_path, verify_log
+
+
+def _open(args: argparse.Namespace) -> TamperEvidentLog:
+    signing_key = keys.load_signing_key(args.signing_key) if args.signing_key else None
+    return TamperEvidentLog.open(args.log, keys.load_mac_key(args.key), signing_key)
+
+
+def _init(args: argparse.Namespace) -> int:
+    directory = Path(args.key_dir)
+    if directory.resolve() == Path(args.log).resolve().parent:
+        print("Keep the key in a different directory from the log.", file=sys.stderr)
+        return 2
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    key = keys.create_mac_key(directory / "mac.key")
+    signing_key = None
+    if args.sign:
+        signing_key = keys.create_signing_key(
+            directory / "signing.pem", directory / "signing.pub.pem"
+        )
+    TamperEvidentLog.create(args.log, key, signing_key)
+    print(f"Created {args.log}. Keys are in {directory}.")
+    return 0
+
+
+def _append(args: argparse.Namespace) -> int:
+    metadata = json.loads(args.metadata)
+    if not isinstance(metadata, dict):
+        raise ValueError("--metadata must be a JSON object")
+    entry = _open(args).append(args.event_type, args.actor, args.description, metadata)
+    print(f"{entry.seq} {entry.id}")
+    return 0
+
+
+def _head(args: argparse.Namespace) -> int:
+    sys.stdout.write(head_path(args.log).read_text(encoding="ascii"))
+    return 0
+
+
+def _verify(args: argparse.Namespace) -> int:
+    result = verify_log(
+        args.log,
+        key=keys.load_mac_key(args.key) if args.key else None,
+        public_key=keys.load_public_key(args.public_key) if args.public_key else None,
+        anchors=[Head.from_bytes(Path(p).read_bytes()) for p in args.anchor],
+    )
+    if args.json:
+        print(json.dumps({"valid": result.valid, **vars(result)}, indent=2))
+    else:
+        print(
+            f"{'VALID' if result.valid else 'NOT VALID'}: {result.size} entries, root {result.root}"
+        )
+        for error in result.errors:
+            print(f"  error: {error}")
+        for note in result.notes:
+            print(f"  note: {note}")
+        if not args.anchor:
+            print(
+                "  note: No anchor was given, so a rollback of the log and its head is not covered."
+            )
+    return 0 if result.valid else 1
+
+
+def _serve(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    from .server import create_app
+
+    tokens = {
+        name: os.environ.get(f"TAMPERLOG_{name.upper()}_TOKEN", "") for name in ("write", "read")
+    }
+    app = create_app(_open(args), write_token=tokens["write"], read_token=tokens["read"])
+    uvicorn.run(app, host=args.host, port=args.port)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="tamperlog", description="Tamper-evident audit log")
+    commands = parser.add_subparsers(required=True, metavar="COMMAND")
+
+    def command(name: str, run, text: str, writes: bool = False) -> argparse.ArgumentParser:
+        sub = commands.add_parser(name, help=text, description=text)
+        sub.add_argument("log", help="path of the log file")
+        sub.set_defaults(run=run)
+        if writes:
+            sub.add_argument("--key", required=True, help="MAC key file")
+            sub.add_argument("--signing-key", help="Ed25519 private key (PEM)")
+        return sub
+
+    sub = command("init", _init, "Create a log and its keys")
+    sub.add_argument("--key-dir", required=True, help="where to put the keys, away from the log")
+    sub.add_argument("--sign", action="store_true", help="also create an Ed25519 key pair")
+
+    sub = command("append", _append, "Add an entry", writes=True)
+    sub.add_argument("event_type")
+    sub.add_argument("actor")
+    sub.add_argument("description", nargs="?", default="")
+    sub.add_argument("--metadata", default="{}", help="JSON object")
+
+    command("head", _head, "Print the current head. Store it somewhere else as an anchor")
+
+    sub = command("verify", _verify, "Check the log on disk. Exit status 1 means tampering")
+    sub.add_argument("--key", help="MAC key file: checks every entry")
+    sub.add_argument("--public-key", help="Ed25519 public key (PEM): checks the head's signature")
+    sub.add_argument("--anchor", action="append", default=[], help="a head stored earlier")
+    sub.add_argument("--json", action="store_true")
+
+    sub = command("serve", _serve, "Run the REST API", writes=True)
+    sub.add_argument("--host", default="127.0.0.1")
+    sub.add_argument("--port", type=int, default=8000)
+
+    args = parser.parse_args(argv)
+    try:
+        return args.run(args)
+    except IntegrityError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, FormatError, ImportError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

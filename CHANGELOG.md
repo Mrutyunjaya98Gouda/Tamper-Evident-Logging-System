@@ -1,0 +1,21 @@
+# Changelog
+
+## 2.0.0
+
+The project is now an installable package, `tamperlog`. The file format and the API are new, and version 1 logs cannot be read.
+
+### Fixed
+- Removing the newest entries is detected. Version 1 reported such a log as valid.
+- Verification reads the file. Version 1 checked its own memory, so a running service missed every change on disk.
+- A damaged line is an error. Version 1 skipped it.
+- Reads and writes over REST need a token, and the server listens on this machine only.
+- The key is no longer stored beside the log.
+- Several processes can write to one log. Version 1 corrupted the chain.
+- An entry stays out of memory if the disk write fails.
+- The Merkle tree follows RFC 9162. Version 1 allowed different logs with the same root.
+
+### Added
+- Signed heads, anchors, consistency proofs, optional Ed25519 signatures, and a command line tool.
+
+### Removed
+- The documentation described Ed25519 signatures and a write-ahead log that did not exist. Signatures now do. There is no write-ahead log.
