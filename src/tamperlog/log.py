@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from . import merkle
-from .records import Entry, FormatError, Head, genesis_hash
+from .records import Entry, FormatError, Head, check_content, genesis_hash
 from .verify import MAX_LINE_BYTES, VerificationResult, head_path, verify_log
 
 
@@ -23,10 +23,21 @@ class IntegrityError(Exception):
     """The log on disk is not what this log wrote, so nothing was appended."""
 
 
-def _fsync_directory(path: Path) -> None:
+def _flush(fd: int) -> None:
+    """Wait until the data is on the disk itself."""
+    if hasattr(fcntl, "F_FULLFSYNC"):  # On macOS, fsync stops at the drive's cache.
+        try:
+            fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+            return
+        except OSError:
+            pass  # not every file system supports it
+    os.fsync(fd)
+
+
+def _flush_directory(path: Path) -> None:
     fd = os.open(path, os.O_RDONLY)
     try:
-        os.fsync(fd)
+        _flush(fd)
     finally:
         os.close(fd)
 
@@ -85,7 +96,11 @@ class TamperEvidentLog:
     ) -> Entry:
         """Add an entry. When this returns, the entry and the new head are on disk."""
         # A round trip gives the values that a reader will see: text keys, lists for tuples.
-        metadata = json.loads(json.dumps(metadata or {}, allow_nan=False))
+        try:
+            metadata = json.loads(json.dumps(metadata or {}, allow_nan=False))
+        except RecursionError as e:
+            raise ValueError("The metadata is nested too deeply.") from e
+        check_content(str(event_type), str(actor), str(description), metadata)
         with self._exclusive():
             self._catch_up()
             entry = Entry(
@@ -120,7 +135,7 @@ class TamperEvidentLog:
             try:
                 if os.pwrite(fd, line, self._end) != len(line):
                     raise OSError("The disk accepted only part of the entry.")
-                os.fsync(fd)
+                _flush(fd)
             except OSError:
                 os.ftruncate(fd, self._end)
                 raise
@@ -141,12 +156,13 @@ class TamperEvidentLog:
 
     def _remember(self, entry: Entry, length: int) -> None:
         leaf = merkle.leaf_hash(bytes.fromhex(entry.entry_hash))
-        self._tree.add(leaf)
         self._leaves.append(leaf)
-        self._ids[entry.id] = entry.seq
         self._offsets.append(self._end)
         self._end += length
         self._last_hash = entry.entry_hash
+        # Readers take no lock. These two make the entry visible, so they come last.
+        self._tree.add(leaf)
+        self._ids[entry.id] = entry.seq
 
     @contextmanager
     def _exclusive(self) -> Iterator[None]:
@@ -183,7 +199,13 @@ class TamperEvidentLog:
                     if len(line) > MAX_LINE_BYTES:
                         raise IntegrityError(f"Entry {self._tree.size} is too long.")
                     break  # an interrupted write: the next append overwrites it
-                self._check_next(line)
+                try:
+                    entry = Entry.from_line(line)
+                except FormatError as e:
+                    if self._tree.size == head.size and f.tell() == size:
+                        break  # also an interrupted write: its end reached the disk first
+                    raise IntegrityError(f"Entry {self._tree.size} is damaged: {e}.") from e
+                self._check_next(entry, len(line))
         if self._tree.size < head.size:
             raise IntegrityError(
                 f"The log has {self._tree.size} entries but its head records {head.size}. "
@@ -193,7 +215,7 @@ class TamperEvidentLog:
             fd = os.open(self.path, os.O_WRONLY)
             try:
                 os.ftruncate(fd, self._end)
-                os.fsync(fd)
+                _flush(fd)
             finally:
                 os.close(fd)
         if self._tree.size == head.size:
@@ -204,12 +226,8 @@ class TamperEvidentLog:
             # A crash between writing an entry and its head. The entry is authentic.
             self._save_head()
 
-    def _check_next(self, line: bytes) -> None:
+    def _check_next(self, entry: Entry, length: int) -> None:
         seq = self._tree.size
-        try:
-            entry = Entry.from_line(line)
-        except FormatError as e:
-            raise IntegrityError(f"Entry {seq} is damaged: {e}.") from e
         if (
             entry.seq != seq
             or entry.prev_hash != self._last_hash
@@ -217,7 +235,7 @@ class TamperEvidentLog:
             or not hmac.compare_digest(entry.mac, entry.compute_mac(self._key))
         ):
             raise IntegrityError(f"Entry {seq} was changed. Run a verification for details.")
-        self._remember(entry, len(line))
+        self._remember(entry, length)
 
     # ---- Reading ----
 
@@ -261,7 +279,17 @@ class TamperEvidentLog:
             raise IndexError("no such entry")
         with open(self.path, "rb") as f:
             f.seek(self._offsets[seq])
-            return Entry.from_line(f.readline())
+            return self._genuine(seq, f.readline(MAX_LINE_BYTES))
+
+    def _genuine(self, seq: int, line: bytes) -> Entry:
+        """The entry in ``line``, if it is still what this process checked or wrote."""
+        try:
+            entry = Entry.from_line(line)
+        except FormatError as e:
+            raise IntegrityError(f"Entry {seq} is damaged: {e}.") from e
+        if merkle.leaf_hash(bytes.fromhex(entry.compute_hash())) != self._leaves[seq]:
+            raise IntegrityError(f"Entry {seq} was changed on disk.")
+        return entry
 
     def find(self, entry_id: str) -> Entry | None:
         seq = self._ids.get(entry_id)
@@ -278,10 +306,10 @@ class TamperEvidentLog:
         """Read entries from disk in order. The offset counts matching entries."""
         remaining = limit
         with open(self.path, "rb") as f:
-            for _ in range(len(self)):
+            for seq in range(len(self)):
                 if remaining == 0:
                     return
-                entry = Entry.from_line(f.readline())
+                entry = self._genuine(seq, f.readline(MAX_LINE_BYTES))
                 if event_type is not None and entry.event_type != event_type:
                     continue
                 if actor is not None and entry.actor != actor:
@@ -316,7 +344,7 @@ class TamperEvidentLog:
 
 
 def _seal(head: Head, key: bytes, signing_key) -> Head:
-    signature = signing_key.sign(head.content()).hex() if signing_key is not None else ""
+    signature = signing_key.sign(head.signed_bytes()).hex() if signing_key is not None else ""
     return Head(**{**head.to_dict(), "mac": head.compute_mac(key), "signature": signature})
 
 
@@ -327,12 +355,12 @@ def _write_head(path: Path, head: Head) -> None:
         with os.fdopen(fd, "wb") as f:
             f.write(head.to_bytes())
             f.flush()
-            os.fsync(f.fileno())
+            _flush(f.fileno())
         os.replace(temporary, path)
     except BaseException:
         os.unlink(temporary)
         raise
-    _fsync_directory(path.parent)
+    _flush_directory(path.parent)
 
 
 def verify_inclusion(entry: Entry, proof: dict[str, Any], head: Head) -> bool:

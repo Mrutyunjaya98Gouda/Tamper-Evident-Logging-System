@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 
 from tamperlog import TamperEvidentLog
 from tamperlog.cli import main
-from tamperlog.keys import load_mac_key
+from tamperlog.keys import load_mac_key, load_signing_key
 from tamperlog.server import create_app
 
 WRITE, READ = "w" * 32, "r" * 32
@@ -114,3 +114,43 @@ def test_weak_tokens_stop_the_server(path):
     for write, read in (("", ""), ("short", READ), (WRITE, ""), (WRITE, WRITE)):
         with pytest.raises(ValueError):
             create_app(log, write_token=write, read_token=read)
+
+
+def test_a_writer_cannot_make_the_log_unreadable(client):
+    deep = '{"a":' * 300 + "1" + "}" * 300
+    for metadata in ('{"x": "\\ud800"}', deep):
+        body = f'{{"event_type": "E", "actor": "a", "metadata": {metadata}}}'
+        assert call(client, "POST", "/entries", WRITE, content=body).status_code == 422
+    assert len(call(client, "GET", "/entries", READ).json()) == 5
+
+
+def test_changed_entries_are_not_served(client, path):
+    path.write_bytes(path.read_bytes().replace(b"user-1", b"user-9"))
+    assert call(client, "GET", "/entries", READ).status_code == 503
+
+
+def test_an_encrypted_signing_key_is_a_clear_error(tmp_path):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    (tmp_path / "k.pem").write_bytes(
+        Ed25519PrivateKey.generate().private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.BestAvailableEncryption(b"secret"),
+        )
+    )
+    with pytest.raises(ValueError, match="password"):
+        load_signing_key(tmp_path / "k.pem")
+
+
+def test_a_failed_init_leaves_no_keys_behind(tmp_path, capsys):
+    keys = tmp_path / "keys"
+    assert main(["init", str(tmp_path / "missing" / "a.log"), "--key-dir", str(keys)]) == 2
+    assert "missing" in capsys.readouterr().err
+    assert not (keys / "mac.key").exists()
+    (tmp_path / "logs").mkdir()
+    log = str(tmp_path / "logs" / "a.log")
+    assert main(["init", log, "--key-dir", str(keys)]) == 0
+    assert main(["init", log, "--key-dir", str(tmp_path / "other")]) == 2
+    assert not (tmp_path / "other" / "mac.key").exists()

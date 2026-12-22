@@ -60,7 +60,10 @@ def load_signing_key(path: str | os.PathLike[str]):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
-    key = load_pem_private_key(Path(path).read_bytes(), password=None)
+    try:
+        key = load_pem_private_key(Path(path).read_bytes(), password=None)
+    except TypeError as e:
+        raise ValueError(f"{path} is protected by a password, which is not supported") from e
     if not isinstance(key, Ed25519PrivateKey):
         raise ValueError(f"{path} is not an Ed25519 private key")
     return key

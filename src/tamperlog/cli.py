@@ -22,6 +22,12 @@ def _init(args: argparse.Namespace) -> int:
     if directory.resolve() == Path(args.log).resolve().parent:
         print("Keep the key in a different directory from the log.", file=sys.stderr)
         return 2
+    # Checked before any key is written, so that a failed attempt can be repeated.
+    if not Path(args.log).parent.is_dir():
+        raise FileNotFoundError(f"The directory {Path(args.log).parent} does not exist.")
+    for file in (Path(args.log), head_path(args.log)):
+        if file.exists():
+            raise FileExistsError(f"{file} already exists.")
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     key = keys.create_mac_key(directory / "mac.key")
     signing_key = None

@@ -1,8 +1,10 @@
 """Checks a log on disk. Nothing here trusts a running process or writes anything."""
 
+import fcntl
 import hmac
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -12,6 +14,11 @@ from .records import Entry, FormatError, Head, genesis_hash
 
 MAX_LINE_BYTES = 1024 * 1024
 MAX_ERRORS = 100
+
+INTERRUPTED = (
+    "The last line is incomplete. A write was interrupted before it was "
+    "confirmed, and the next write removes it."
+)
 
 
 @dataclass
@@ -38,6 +45,24 @@ def head_path(log_path: str | os.PathLike[str]) -> Path:
     return Path(f"{os.fspath(log_path)}.head")
 
 
+@contextmanager
+def _writers_paused(path: str | os.PathLike[str]) -> Iterator[None]:
+    """Keep a head and the entries it covers together while a log is in use.
+
+    Nothing is created: a copy of a log has no lock file and no writers.
+    """
+    try:
+        fd = os.open(f"{os.fspath(path)}.lock", os.O_RDONLY)
+    except OSError:
+        yield
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        yield
+    finally:
+        os.close(fd)
+
+
 def verify_log(
     path: str | os.PathLike[str],
     *,
@@ -60,17 +85,20 @@ def verify_log(
         result.notes.append("No key was given, so only internal consistency was checked.")
 
     if head is None:
-        try:
-            head = Head.from_bytes(head_path(path).read_bytes())
-        except FileNotFoundError:
-            result._add("The head file is missing.")
-        except FormatError as e:
-            result._add(f"The head file is damaged: {e}.")
+        with _writers_paused(path):
+            try:
+                head = Head.from_bytes(head_path(path).read_bytes())
+            except FileNotFoundError:
+                result._add("The head file is missing.")
+            except FormatError as e:
+                result._add(f"The head file is damaged: {e}.")
+            if end_offset is None and os.path.exists(path):
+                end_offset = os.stat(path).st_size
     if head is not None:
         if key is not None and not hmac.compare_digest(head.mac, head.compute_mac(key)):
             result._add("The head's authentication tag is wrong.")
         if public_key is not None and not signature_is_valid(
-            public_key, head.signature, head.content()
+            public_key, head.signature, head.signed_bytes()
         ):
             result._add("The head's signature is missing or wrong.")
 
@@ -82,7 +110,7 @@ def verify_log(
         if key is not None and not hmac.compare_digest(anchor.mac, anchor.compute_mac(key)):
             result._add(f"The anchor for {anchor.size} entries has a wrong authentication tag.")
         if public_key is not None and not signature_is_valid(
-            public_key, anchor.signature, anchor.content()
+            public_key, anchor.signature, anchor.signed_bytes()
         ):
             result._add(f"The anchor for {anchor.size} entries has a wrong signature.")
         expected.setdefault(anchor.size, []).append(("anchor", anchor.root))
@@ -109,16 +137,16 @@ def verify_log(
                 seq = builder.size
                 if not line.endswith(b"\n"):
                     if remaining == 0:
-                        result.notes.append(
-                            "The last line is incomplete. A write was interrupted before it was "
-                            "confirmed, and the next write removes it."
-                        )
+                        result.notes.append(INTERRUPTED)
                     else:
                         result._add(f"Entry {seq} is too long.", seq)
                     break
                 try:
                     entry = Entry.from_line(line)
                 except FormatError as e:
+                    if head is not None and seq == head.size and remaining == 0:
+                        result.notes.append(INTERRUPTED)
+                        break
                     result._add(f"Entry {seq} is damaged: {e}. The rest was not checked.", seq)
                     break
                 if entry.seq != seq:

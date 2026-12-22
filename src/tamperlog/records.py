@@ -4,10 +4,11 @@ import hashlib
 import hmac
 import json
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from typing import Any
 
 FORMAT_VERSION = 2
+MAX_DEPTH = 64  # levels of nesting in the metadata, which itself is level 1
 
 _HEX = re.compile(r"[0-9a-f]*")
 _HEX_LENGTHS = {
@@ -24,6 +25,24 @@ def canonical(value: Any) -> bytes:
     return json.dumps(
         value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
     ).encode("ascii")
+
+
+def check_content(*values: Any) -> None:
+    """Refuse what some readers could not read back: deep nesting and broken Unicode."""
+    waiting = [(value, 0) for value in values]
+    while waiting:
+        value, depth = waiting.pop()
+        if isinstance(value, str):
+            if not value.isascii():
+                try:
+                    value.encode()
+                except UnicodeEncodeError as e:
+                    raise FormatError("text is not valid Unicode") from e
+        elif isinstance(value, dict | list):
+            if depth == MAX_DEPTH:
+                raise FormatError(f"nested more than {MAX_DEPTH} levels deep")
+            children = [*value, *value.values()] if isinstance(value, dict) else value
+            waiting.extend((child, depth + 1) for child in children)
 
 
 def _mac(key: bytes, purpose: bytes, data: bytes) -> str:
@@ -52,6 +71,10 @@ def _parse(data: bytes, fields: dict[str, type]) -> dict[str, Any]:
         raise FormatError(f"unsupported version {value['v']}")
     if not is_canonical:
         raise FormatError("not in canonical form")
+    for name in ("seq", "size", "time_ns"):
+        if not 0 <= value.get(name, 0) < 2**63:
+            raise FormatError(f"{name} is out of range")
+    check_content(*value.values())
     for name, length in _HEX_LENGTHS.items():
         if name in value and not (len(value[name]) == length and _HEX.fullmatch(value[name])):
             raise FormatError(f"{name} is not a hash")
@@ -76,7 +99,7 @@ class Entry:
 
     def content(self) -> bytes:
         """The bytes that the hash covers: every field except the hash and the tag."""
-        fields = asdict(self)
+        fields = self.to_dict()
         del fields["entry_hash"], fields["mac"]
         return canonical(fields)
 
@@ -87,10 +110,10 @@ class Entry:
         return _mac(key, b"tamperlog-entry", self.content())
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return dict(vars(self))
 
     def to_line(self) -> bytes:
-        return canonical(asdict(self)) + b"\n"
+        return canonical(self.to_dict()) + b"\n"
 
     @classmethod
     def from_line(cls, line: bytes) -> "Entry":
@@ -117,18 +140,22 @@ class Head:
     v: int = FORMAT_VERSION
 
     def content(self) -> bytes:
-        fields = asdict(self)
+        fields = self.to_dict()
         del fields["mac"], fields["signature"]
-        return b"tamperlog-head\x00" + canonical(fields)
+        return canonical(fields)
+
+    def signed_bytes(self) -> bytes:
+        """What the Ed25519 signature covers."""
+        return b"tamperlog-head\x00" + self.content()
 
     def compute_mac(self, key: bytes) -> str:
         return _mac(key, b"tamperlog-head", self.content())
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return dict(vars(self))
 
     def to_bytes(self) -> bytes:
-        return canonical(asdict(self)) + b"\n"
+        return canonical(self.to_dict()) + b"\n"
 
     @classmethod
     def from_bytes(cls, data: bytes) -> "Head":
