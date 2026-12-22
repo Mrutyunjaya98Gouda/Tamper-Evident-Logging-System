@@ -1,17 +1,17 @@
-# Python
 __pycache__/
 *.py[cod]
-*$py.class
-*.env
-venv/
-env/
+*.egg-info/
 .venv/
+venv/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.hypothesis/
 
-# Cryptographic Keys & Audit Logs
+# Never commit keys or logs
 *.key
-*.wal
-*.ndjson
+*.pem
 *.log
-
-# Temp files
-/tmp/
+*.log.head
+*.log.lock
