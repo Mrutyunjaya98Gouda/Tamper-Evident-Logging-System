@@ -4,6 +4,7 @@ import json
 import multiprocessing
 import os
 import shutil
+import time
 from dataclasses import replace
 
 import pytest
@@ -695,3 +696,64 @@ def test_a_huge_segment_number_does_not_stop_the_verification(log, path):
     result = verify_log(path, key=KEY)
     assert not result.valid and len(result.errors) < 10
     assert f"Segment {10**15 - 1}: Segments 2 to {10**15 - 1} are missing." in result.errors
+
+
+@pytest.mark.parametrize("signing_key", [None, SIGN])
+@pytest.mark.parametrize("call", range(1, 12))
+def test_an_interrupted_command_does_not_break_a_rotation(path, monkeypatch, signing_key, call):
+    """Ctrl-C is no power cut: the program goes on and cleans up after itself."""
+    log = TamperEvidentLog.create(path, KEY, signing_key)
+    fill(log, "one")
+    real, calls = os.fsync, []
+
+    def interrupted(fd):
+        calls.append(1)
+        if len(calls) == call:
+            raise KeyboardInterrupt
+        real(fd)
+
+    monkeypatch.setattr(os, "fsync", interrupted)
+    try:
+        log.rotate()
+    except KeyboardInterrupt:
+        pass
+    monkeypatch.undo()
+    result = verify_log(path, key=KEY)
+    assert result.valid, result.errors
+    for again in (log, TamperEvidentLog.open(path, KEY, signing_key)):
+        again.append("E", "after")
+        assert again.verify().valid
+    assert [e.actor for e in log.entries(event_type="E")][:3] == ["one-0", "one-1", "one-2"]
+
+
+def test_the_anchors_of_archived_segments_are_not_an_alarm(path):
+    """A witness keeps the heads of all segments, and the oldest files go to an archive."""
+    log = TamperEvidentLog.create(path, KEY)
+    anchors = []
+    for name in ("one", "two", "three", "four"):
+        fill(log, name)
+        anchors.append(log.head)
+        log.rotate()
+    log.append("E", "five")
+    result = verify_log(path, key=KEY, anchors=anchors, first_segment=4)
+    assert result.valid, result.errors
+    assert "not checked" in " ".join(result.notes)
+    # But an anchor that is newer than what is here still means that something was removed.
+    later = replace(log.head, log_id="0" * 32)
+    later = replace(later, mac=later.compute_mac(KEY))
+    assert not verify_log(path, key=KEY, anchors=[*anchors, later], first_segment=4).valid
+    assert not verify_log(path, key=KEY, anchors=[later, *anchors], first_segment=4).valid
+    assert not verify_log(path, key=KEY, anchors=anchors[:2], first_segment=4).valid
+
+
+def test_a_year_of_anchors(path):
+    """One anchor a minute must not take hours to compare."""
+    log = TamperEvidentLog.create(path, KEY)
+    fill(log, "one")
+    anchor = log.head
+    anchors = []
+    for n in range(100_000):
+        anchors.append(replace(anchor, time_ns=n))
+    start = time.monotonic()
+    verify_log(path, anchors=anchors)
+    assert time.monotonic() - start < 20
