@@ -4,6 +4,7 @@ import json
 import multiprocessing
 import os
 import threading
+import time
 
 import pytest
 from conftest import KEY
@@ -160,9 +161,15 @@ def _write_until_killed(path):
 def test_killed_writers_never_break_the_log(log, path):
     context = multiprocessing.get_context("spawn")
     confirmed = len(log)
-    for delay in (0.6, 0.63, 0.67, 0.7):
+    for delay in (0, 0.03, 0.07, 0.1):
+        size = path.stat().st_size
         worker = context.Process(target=_write_until_killed, args=(path,))
         worker.start()
+        # A slow machine needs seconds to start it. Only a kill during writes is a test.
+        deadline = time.monotonic() + 60
+        while path.stat().st_size <= size:
+            assert worker.is_alive() and time.monotonic() < deadline
+            time.sleep(0.001)
         worker.join(delay)
         worker.kill()
         worker.join()
