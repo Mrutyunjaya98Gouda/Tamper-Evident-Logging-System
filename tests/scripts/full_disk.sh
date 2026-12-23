@@ -3,17 +3,21 @@
 set -euo pipefail
 python=${1:-python3}
 work=$(mktemp -d)
-trap 'umount "$work"; rmdir "$work"' EXIT
+trap 'umount "$work" 2>/dev/null || true; rmdir "$work"' EXIT
+for kind in plain signed; do
+echo "== a $kind log"
 mount -t tmpfs -o size=512k tmpfs "$work"
-"$python" - "$work" <<'EOF'
-import errno, sys
+"$python" - "$work" "$kind" <<'EOF'
+import errno, subprocess, sys
 from pathlib import Path
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from tamperlog import TamperEvidentLog, verify_log
 
 folder, key = Path(sys.argv[1]), b"k" * 32
+signing_key = Ed25519PrivateKey.generate() if sys.argv[2] == "signed" else None
 path, ballast = folder / "audit.log", folder / "ballast"
 ballast.write_bytes(b"x" * 100_000)
-log = TamperEvidentLog.create(path, key, segment_bytes=60_000)
+log = TamperEvidentLog.create(path, key, signing_key, segment_bytes=60_000)
 confirmed, failures = [], 0
 
 
@@ -45,11 +49,17 @@ def check(what):
 fill()
 check("disk full")
 ballast.unlink()
-log = TamperEvidentLog.open(path, key, segment_bytes=60_000)
+log = TamperEvidentLog.open(path, key, signing_key, segment_bytes=60_000)
 before = len(confirmed)
 fill()
 assert len(confirmed) > before
 check("after some space was freed and used again")
 assert failures == 400 and log.segment > 2
+subprocess.run(["mount", "-o", "remount,size=1m", folder], check=True)
+TamperEvidentLog.open(path, key, signing_key)  # repairs what was never confirmed
+public_key = signing_key and signing_key.public_key()
+assert verify_log(path, key=key, public_key=public_key).valid
 EOF
+umount "$work"
+done
 echo "a full disk loses no confirmed entry"
