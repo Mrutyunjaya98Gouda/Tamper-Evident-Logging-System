@@ -4,9 +4,9 @@ An append-only audit log for Python. If anyone without the key changes, removes,
 
 [![CI](https://github.com/Mrutyunjaya98Gouda/Tamper-Evident-Logging-System/actions/workflows/ci.yml/badge.svg)](https://github.com/Mrutyunjaya98Gouda/Tamper-Evident-Logging-System/actions/workflows/ci.yml)
 
-**State: beta.** Ten of twelve [readiness gates](docs/READINESS.md) are passed. The two open ones, supply chain and release, need the first release. There has been no independent security review.
+**State: beta.** Nine of twelve [readiness gates](docs/READINESS.md) are passed. Supply chain and release need the first release. CI needs a run on `main` in which every job is green. There has been no independent security review.
 
-The core has no dependencies. It runs on Linux and macOS with Python 3.11 or later. CI tests Linux, and Macs with Apple silicon and with Intel.
+The core has no dependencies. It needs Python 3.11 or later, and is tested on Linux and on Macs with Intel. Macs with Apple silicon are [not proven yet](docs/READINESS.md#not-tested).
 
 ## Try it
 
