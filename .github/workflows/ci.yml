@@ -32,6 +32,29 @@ jobs:
       - run: ruff format --check .
       - run: pytest -q
 
+  service:
+    # Installs both services as the documentation says, and tests them under systemd.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: systemd-analyze security --offline=true --threshold=20 deploy/*.service
+      - run: sudo tests/scripts/service.sh
+
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install '.[signing]'
+      # The last version before segments were added.
+      - run: tests/scripts/upgrade.sh 2770bafe3fe185ca7a506882479ea41a48a664f6
+
   package:
     runs-on: ubuntu-latest
     timeout-minutes: 10

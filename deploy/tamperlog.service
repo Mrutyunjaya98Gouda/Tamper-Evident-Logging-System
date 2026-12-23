@@ -1,0 +1,52 @@
+# The REST API for one log. See docs/OPERATIONS.md for the setup.
+[Unit]
+Description=Tamper-evident log
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=tamperlog
+Group=tamperlog
+StateDirectory=tamperlog
+StateDirectoryMode=0750
+# Only root can read the files in /etc/tamperlog. systemd hands them to the service.
+LoadCredential=mac.key:/etc/tamperlog/mac.key
+LoadCredential=signing.pem:/etc/tamperlog/signing.pem
+LoadCredential=write.token:/etc/tamperlog/write.token
+LoadCredential=read.token:/etc/tamperlog/read.token
+Environment=TAMPERLOG_WRITE_TOKEN_FILE=%d/write.token
+Environment=TAMPERLOG_READ_TOKEN_FILE=%d/read.token
+ExecStart=/opt/tamperlog/bin/tamperlog serve /var/lib/tamperlog/audit.log \
+    --key ${CREDENTIALS_DIRECTORY}/mac.key --signing-key ${CREDENTIALS_DIRECTORY}/signing.pem \
+    --segment-mb 100
+Restart=on-failure
+RestartSec=2
+# Long enough for the last anchor.
+TimeoutStopSec=60
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

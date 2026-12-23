@@ -1,0 +1,44 @@
+# A witness for one or more logs, on another machine than the logs. See docs/OPERATIONS.md.
+[Unit]
+Description=Witness for tamper-evident logs
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=tamperlog-witness
+Group=tamperlog-witness
+StateDirectory=tamperlog-witness
+StateDirectoryMode=0750
+# Only root can read the files in /etc/tamperlog-witness. systemd hands them to the service.
+LoadCredential=witness.token:/etc/tamperlog-witness/witness.token
+Environment=TAMPERLOG_WITNESS_TOKEN_FILE=%d/witness.token
+ExecStart=/opt/tamperlog/bin/tamperlog witness /var/lib/tamperlog-witness --name audit
+Restart=on-failure
+RestartSec=2
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

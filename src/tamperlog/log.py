@@ -6,7 +6,6 @@ import json
 import mmap
 import os
 import secrets
-import tempfile
 import threading
 import time
 import uuid
@@ -18,7 +17,15 @@ from pathlib import Path
 from typing import Any
 
 from . import merkle
-from .files import MAX_LINE_BYTES, flush, flush_directory, head_path, segment_numbers, segment_path
+from .files import (
+    MAX_LINE_BYTES,
+    flush,
+    flush_directory,
+    head_path,
+    replace_file,
+    segment_numbers,
+    segment_path,
+)
 from .keys import public_key_hex, signature_is_valid
 from .records import (
     CLOSE_EVENT,
@@ -221,7 +228,7 @@ class TamperEvidentLog:
             raise FileExistsError(f"{segment_path(path, numbers[0])} belongs to a log.")
         segment = _Segment(path, 1, secrets.token_hex(16))
         _create_file(segment.path)
-        _write_head(head_path(path), _head_of(segment, key, signing_key))
+        _write_head(path, _head_of(segment, key, signing_key))
         return cls(path, key, signing_key, segment_bytes=segment_bytes)
 
     @classmethod
@@ -320,12 +327,12 @@ class TamperEvidentLog:
         try:
             # The new segment first. A closed segment without a next one is therefore
             # never the result of a crash, and always counts as tampering.
-            _create_file(new.path)
+            _create_file(new.path, _mode_of(old.path))
             line = opening.to_line()
             new.write_line(line)
             new.remember(opening, len(line))
             new.head = _head_of(new, key, signing_key)
-            _write_head(head_path(new.path), new.head)
+            _write_head(new.path, new.head)
             self._add(old, closing)
         except BaseException:
             if old.closing is None:
@@ -343,7 +350,7 @@ class TamperEvidentLog:
 
     def _save_head(self, segment: _Segment) -> None:
         head = _head_of(segment, self._key, self._signing_key)
-        _write_head(head_path(segment.path), head)
+        _write_head(segment.path, head)
         segment.head = head
 
     @contextmanager
@@ -737,8 +744,17 @@ def _head_of(segment: _Segment, key: bytes, signing_key) -> Head:
     return replace(head, mac=head.compute_mac(key), signature=signature)
 
 
-def _create_file(path: Path) -> None:
-    os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+def _create_file(path: Path, mode: int = 0o600) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.fchmod(fd, mode)
+    finally:
+        os.close(fd)
+
+
+def _mode_of(path: Path) -> int:
+    """The group may be allowed to read. Every new file then gets the same mode."""
+    return path.stat().st_mode & 0o640
 
 
 def _remove_segment(path: Path) -> None:
@@ -756,19 +772,9 @@ def _contains(path: Path, text: str) -> bool:
         return False
 
 
-def _write_head(path: Path, head: Head) -> None:
-    # The rename is atomic, so a reader sees the old head or the new one.
-    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}-")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(head.to_bytes())
-            f.flush()
-            flush(f.fileno())
-        os.replace(temporary, path)
-    except BaseException:
-        os.unlink(temporary)
-        raise
-    flush_directory(path.parent)
+def _write_head(segment: Path, head: Head) -> None:
+    # A reader sees the old head or the new one, never a part.
+    replace_file(head_path(segment), head.to_bytes(), _mode_of(segment))
 
 
 def verify_inclusion(entry: Entry, proof: dict[str, Any], head: Head) -> bool:

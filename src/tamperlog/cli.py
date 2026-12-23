@@ -6,12 +6,17 @@ import os
 import sys
 from pathlib import Path
 
-from . import keys
+from . import keys, logs
 from .anchor import Anchoring, AnchorRefused, Witness
+from .background import Background
+from .backup import back_up
+from .checking import Checking
 from .files import head_path, segment_numbers, segment_path
 from .log import IntegrityError, KeyChangedError, TamperEvidentLog
 from .records import read_heads
 from .verify import verify_log
+
+MAX_CONNECTIONS = 256
 
 
 def _open(args: argparse.Namespace) -> TamperEvidentLog:
@@ -89,19 +94,18 @@ def _head(args: argparse.Namespace) -> int:
 
 
 def _anchor(args: argparse.Namespace) -> int:
-    witness = Witness(args.witness, args.name, os.environ.get("TAMPERLOG_WITNESS_TOKEN", ""))
+    witness = Witness(args.witness, args.name, _secret("TAMPERLOG_WITNESS_TOKEN"))
     head = witness.anchor(_open(args))
     print(f"The witness knows the log up to entry {head.size} of its newest segment.")
     return 0
 
 
 def _witness(args: argparse.Namespace) -> int:
-    import uvicorn
-
     from .witness import create_witness
 
-    token = os.environ.get("TAMPERLOG_WITNESS_TOKEN", "")
-    uvicorn.run(create_witness(args.directory, args.name, token), host=args.host, port=args.port)
+    logs.configure()
+    token = _secret("TAMPERLOG_WITNESS_TOKEN")
+    _run_server(create_witness(args.directory, args.name, token), args)
     return 0
 
 
@@ -133,23 +137,53 @@ def _verify(args: argparse.Namespace) -> int:
 
 
 def _serve(args: argparse.Namespace) -> int:
-    import uvicorn
-
     from .server import create_app
 
-    tokens = {
-        name: os.environ.get(f"TAMPERLOG_{name.upper()}_TOKEN", "") for name in ("write", "read")
-    }
+    logs.configure()
     log = _open(args)
-    anchoring = None
+    options = {
+        "old_keys": [keys.load_mac_key(path) for path in args.old_key],
+        "first_segment": args.first_segment,
+    }
+    background: list[Background] = []
+    if args.verify_seconds:
+        background.append(Checking(log, args.verify_seconds, **options))
     if args.witness:
-        token = os.environ.get("TAMPERLOG_WITNESS_TOKEN", "")
-        anchoring = Anchoring(log, Witness(args.witness, args.name, token), args.anchor_seconds)
+        witness = Witness(args.witness, args.name, _secret("TAMPERLOG_WITNESS_TOKEN"))
+        background.append(Anchoring(log, witness, args.anchor_seconds))
     app = create_app(
-        log, write_token=tokens["write"], read_token=tokens["read"], anchoring=anchoring
+        log,
+        write_token=_secret("TAMPERLOG_WRITE_TOKEN"),
+        read_token=_secret("TAMPERLOG_READ_TOKEN"),
+        background=background,
+        verify_options=options,
     )
-    uvicorn.run(app, host=args.host, port=args.port)
+    _run_server(app, args)
     return 0
+
+
+def _secret(name: str) -> str:
+    """A token from the environment, or from the file that ``NAME_FILE`` points to."""
+    if file := os.environ.get(f"{name}_FILE"):
+        return Path(file).read_text(encoding="ascii").strip()
+    return os.environ.get(name, "")
+
+
+def _run_server(app, args: argparse.Namespace) -> None:
+    import uvicorn
+
+    # More requests than this get 503 at once instead of waiting without an end.
+    uvicorn.run(
+        app, host=args.host, port=args.port, log_config=None, limit_concurrency=MAX_CONNECTIONS
+    )
+
+
+def _backup(args: argparse.Namespace) -> int:
+    result = back_up(args.log, args.directory)
+    for error in result.errors:
+        print(f"error: {error}", file=sys.stderr)
+    print(f"Copied {result.size} entries to {args.directory}. Verify the copy with your key.")
+    return 0 if result.valid else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -167,6 +201,14 @@ def main(argv: list[str] | None = None) -> int:
                 "--segment-mb", type=float, help="start a new segment before one gets larger"
             )
         return sub
+
+    def after_rotation(sub: argparse.ArgumentParser) -> None:
+        sub.add_argument(
+            "--old-key", action="append", default=[], help="a MAC key from before a rotation"
+        )
+        sub.add_argument(
+            "--first-segment", type=int, default=1, help="older ones are in an archive"
+        )
 
     sub = command("init", _init, "Create a log and its keys")
     sub.add_argument("--key-dir", required=True, help="where to put the keys, away from the log")
@@ -188,13 +230,17 @@ def main(argv: list[str] | None = None) -> int:
     sub = command("verify", _verify, "Check the log on disk. Exit status 1 means tampering")
     sub.add_argument("--key", help="MAC key file: checks every entry")
     sub.add_argument("--public-key", help="Ed25519 public key (PEM): checks the head's signature")
-    for name in ("--old-key", "--old-public-key"):
-        sub.add_argument(name, action="append", default=[], help="a key from before a rotation")
-    sub.add_argument("--first-segment", type=int, default=1, help="older ones are in an archive")
+    after_rotation(sub)
+    sub.add_argument(
+        "--old-public-key", action="append", default=[], help="a public key from before a rotation"
+    )
     sub.add_argument(
         "--anchor", action="append", default=[], help="a file with heads that were stored earlier"
     )
     sub.add_argument("--json", action="store_true")
+
+    sub = command("backup", _backup, "Copy a log that is in use")
+    sub.add_argument("directory", help="where to put the copy. An older copy there is updated")
 
     sub = command("anchor", _anchor, "Send the current head to a witness", writes=True)
     sub.add_argument("--witness", required=True, help="address, such as https://witness.example")
@@ -213,6 +259,10 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_argument("--witness", help="send heads to this witness regularly")
     sub.add_argument("--name", default="log", help="name of this log at the witness")
     sub.add_argument("--anchor-seconds", type=float, default=60)
+    sub.add_argument(
+        "--verify-seconds", type=float, default=3600, help="verify the log regularly, 0 for never"
+    )
+    after_rotation(sub)
 
     args = parser.parse_args(argv)
     try:
