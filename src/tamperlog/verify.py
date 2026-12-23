@@ -76,7 +76,7 @@ def take_snapshot(path: str | os.PathLike[str]) -> Snapshot:
 
 
 @contextmanager
-def _writers_paused(path: str | os.PathLike[str]) -> Iterator[None]:
+def writers_paused(path: str | os.PathLike[str]) -> Iterator[None]:
     """Keep a head and the entries it covers together while a log is in use.
 
     Nothing is created: a copy of a log has no lock file and no writers.
@@ -174,7 +174,7 @@ def verify_log(
         [public_key, *old_public_keys] if public_key is not None else [],
     )
     if snapshot is None:
-        with _writers_paused(path):
+        with writers_paused(path):
             snapshot = take_snapshot(path)
 
     result = VerificationResult(authenticated=key is not None or public_key is not None)

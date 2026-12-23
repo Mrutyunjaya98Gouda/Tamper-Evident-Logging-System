@@ -132,7 +132,9 @@ tamperlog serve logs/audit.log --key ~/.tamperlog/mac.key --signing-key ~/.tampe
 
 After a rotation, `GET /entries` starts with the oldest file. It and the proofs accept `segment`, and proofs are about the newest segment without it.
 
-The server listens on `127.0.0.1`. To offer it to other machines, put it behind a reverse proxy with TLS.
+The server listens on `127.0.0.1`. To offer it to other machines, put it behind a reverse proxy with TLS. It verifies the whole log every hour, and `GET /health` reports a damaged log, a refusal by the witness, and a disk that is almost full.
+
+[docs/OPERATIONS.md](docs/OPERATIONS.md) has the set-up with systemd, all settings, backup and restore, changing keys, and troubleshooting.
 
 ## Speed
 

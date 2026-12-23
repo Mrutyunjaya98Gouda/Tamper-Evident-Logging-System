@@ -3,13 +3,13 @@
 import json
 import logging
 import re
-import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
 
+from .background import Background
 from .log import TamperEvidentLog
 from .records import Head, canonical
 
@@ -96,45 +96,32 @@ class Witness:
         return head
 
 
-class Anchoring:
+class Anchoring(Background):
     """Anchors a log in the background. It never stops the log from being written."""
 
     def __init__(self, log: TamperEvidentLog, witness: Witness, seconds: float) -> None:
-        if seconds <= 0:
-            raise ValueError("The time between two anchors must be positive.")
-        self._log, self._witness, self._seconds = log, witness, seconds
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, name="anchoring", daemon=True)
+        super().__init__("anchoring", seconds)
+        self._log, self._witness = log, witness
         self._last_success = time.monotonic()
         self.refused = False
 
-    def start(self) -> None:
-        self._thread.start()
-
-    def stop(self) -> None:
-        """Anchor once more, so that a normal stop leaves nothing unprotected."""
-        self._stop.set()
-        self._thread.join(3 * TIMEOUT_SECONDS)
-
     def is_healthy(self) -> bool:
         """False after a refusal, or when several attempts in a row failed."""
-        late = time.monotonic() - self._last_success > 3 * self._seconds + TIMEOUT_SECONDS
+        late = time.monotonic() - self._last_success > 3 * self.seconds + TIMEOUT_SECONDS
         return not self.refused and not late
 
-    def _run(self) -> None:
-        stopping = False
-        while True:
-            try:
-                head = self._witness.anchor(self._log)
-            except AnchorRefused as e:
-                self.refused = True
-                _logger.critical("the witness remembers another history", extra={"why": str(e)})
-            except Exception as e:  # the thread must survive everything
-                _logger.warning("anchoring failed", extra={"why": str(e)})
-            else:
-                self.refused = False
-                self._last_success = time.monotonic()
-                _logger.debug("anchored", extra={"size": head.size})
-            if stopping:
-                return
-            stopping = self._stop.wait(self._seconds)
+    def work(self) -> None:
+        try:
+            head = self._witness.anchor(self._log)
+        except AnchorRefused as e:
+            self.refused = True
+            _logger.critical("the witness remembers another history", extra={"why": str(e)})
+        except Exception as e:  # the log must go on without a witness
+            _logger.warning("anchoring failed", extra={"why": str(e)})
+        else:
+            self.refused = False
+            self._last_success = time.monotonic()
+            _logger.debug("anchored", extra={"size": head.size})
+
+    # A normal stop leaves nothing without an anchor.
+    last_work = work

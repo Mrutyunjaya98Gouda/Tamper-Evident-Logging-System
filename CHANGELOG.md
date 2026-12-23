@@ -14,11 +14,13 @@ The project is now an installable package, `tamperlog`. The file format and the 
 - An entry stays out of memory if the disk write fails.
 - An entry that was changed on disk is refused when it is read, not only when the log is verified.
 - A signed log cannot be opened for writing without its signing key.
+- The server sees entries that other processes wrote, and refuses requests over 1 MB.
 - The Merkle tree follows RFC 9162. Version 1 allowed different logs with the same root.
 
 ### Added
 - Signed heads, anchors, consistency proofs, optional Ed25519 signatures, and a command line tool.
 - A witness on another machine, and anchoring by command or in the background of the server.
+- `tamperlog backup`, systemd units, JSON messages, regular verification in the server, and a health check that notices a broken log.
 - Rotation: `tamperlog rotate` finishes a file and continues in a new one, with new keys if you want. `--segment-mb` does it by size.
 - Test vectors for the file format in `docs/vectors`.
 

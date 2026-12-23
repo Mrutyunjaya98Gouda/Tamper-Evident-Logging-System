@@ -3,6 +3,8 @@
 import fcntl
 import os
 import re
+import tempfile
+from collections.abc import Iterable
 from pathlib import Path
 
 MAX_LINE_BYTES = 1024 * 1024
@@ -47,3 +49,19 @@ def flush_directory(path: Path) -> None:
         flush(fd)
     finally:
         os.close(fd)
+
+
+def replace_file(path: Path, data: bytes | Iterable[bytes], mode: int = 0o600) -> None:
+    """Write a file as a whole or not at all. When this returns, it is on the disk."""
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}-")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            os.fchmod(f.fileno(), mode)
+            f.writelines([data] if isinstance(data, bytes) else data)
+            f.flush()
+            flush(f.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        os.unlink(temporary)
+        raise
+    flush_directory(path.parent)

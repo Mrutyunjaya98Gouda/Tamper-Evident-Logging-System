@@ -277,7 +277,7 @@ def wait_for(condition):
 
 def test_anchoring_in_the_background(log, path, running, client, caplog):
     anchoring = Anchoring(log, client, 0.05)
-    app = create_app(log, write_token="w" * 32, read_token="r" * 32, anchoring=anchoring)
+    app = create_app(log, write_token="w" * 32, read_token="r" * 32, background=[anchoring])
     with TestClient(app) as api:
         write = {"Authorization": f"Bearer {'w' * 32}"}
 
@@ -307,7 +307,7 @@ def test_anchoring_in_the_background(log, path, running, client, caplog):
         again = Anchoring(log, client, 0.05)
         again.start()
         wait_for(lambda: again.refused)
-        again.stop()
+        again.stop(10)
     assert "another history" in caplog.text and not again.is_healthy()
     with pytest.raises(ValueError):
         Anchoring(log, client, 0)
