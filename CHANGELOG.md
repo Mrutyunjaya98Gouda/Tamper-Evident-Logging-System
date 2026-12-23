@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- The server and the witness answer 422 instead of 500 to a request with half of a Unicode surrogate pair outside of the metadata. Nothing was written in either case.
+
 ## 2.0.0 (23 December 2026)
 
 The project is now an installable package, `tamperlog`. The file format and the API are new, and version 1 logs cannot be read.

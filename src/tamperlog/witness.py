@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from .files import flush, flush_directory
 from .log import verify_consistency, verify_inclusion
 from .records import Entry, Head, Opening, canonical, read_heads, read_link
-from .web import BodyLimit, requires
+from .web import BodyLimit, refuse_invalid_requests, requires
 
 MAX_BODY_BYTES = 64 * 1024
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
@@ -127,6 +127,7 @@ def create_witness(directory: str | os.PathLike[str], names: Iterable[str], toke
 
     app = FastAPI(title="Witness for tamper-evident logs", version="2.0.0")
     app.add_middleware(BodyLimit, limit=MAX_BODY_BYTES)
+    refuse_invalid_requests(app)
 
     def store(name: str) -> HeadStore:
         if name not in stores:
