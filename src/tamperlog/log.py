@@ -70,6 +70,7 @@ class _Segment:
         self.offsets: list[int] = []
         self.ids: dict[str, int] = {}
         self.end = 0  # bytes of the file that were read and checked
+        self.unconfirmed = b""  # what this process wrote last, until its head is written
         self.last_hash = genesis_hash(log_id)
         self.opening: Opening | None = None
         self.closing: Closing | None = None
@@ -116,10 +117,11 @@ class _Segment:
                             f"Several entries from {seq} on are not covered by the signed head. "
                             "A crash leaves one at most."
                         )
-                    _logger.warning(
-                        "removed an entry that is not covered by the signed head",
-                        extra={"segment": self.number, "seq": seq},
-                    )
+                    if line != self.unconfirmed:
+                        _logger.warning(
+                            "removed an entry that is not covered by the signed head",
+                            extra={"segment": self.number, "seq": seq},
+                        )
                     break
                 try:
                     entry = Entry.from_line(line)
@@ -361,14 +363,14 @@ class TamperEvidentLog:
         self._active = new
 
     def _add(self, segment: _Segment, entry: Entry) -> None:
-        line = entry.to_line()
+        line = segment.unconfirmed = entry.to_line()
         segment.write_line(line)
         head = _head_of(segment, self._key, self._signing_key, entry)
         _write_head(segment.path, head)
         # Memory changes only after the disk did. If the head failed, the next call reads
         # again what the disk has.
         segment.remember(entry, len(line))
-        segment.head = head
+        segment.head, segment.unconfirmed = head, b""
 
     def _save_head(self, segment: _Segment) -> None:
         head = _head_of(segment, self._key, self._signing_key)
