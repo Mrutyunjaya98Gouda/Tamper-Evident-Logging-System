@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import json
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -176,6 +177,18 @@ _HEAD_FIELDS = {
     "log_id": str, "size": int, "root": str, "last_hash": str, "time_ns": int,
     "mac": str, "signature": str, "v": int,
 }  # fmt: skip
+
+
+def read_heads(data: bytes) -> Iterator[Head]:
+    """Heads from a file of a witness, or from the output of ``tamperlog head``."""
+    for number, line in enumerate(data.splitlines(), 1):
+        try:
+            record = json.loads(line)
+            if isinstance(record, dict) and set(record) == {"head", "received_ns"}:
+                line = canonical(record["head"])
+            yield Head.from_bytes(line)
+        except (ValueError, RecursionError) as e:
+            raise FormatError(f"line {number} is not a head: {e}") from e
 
 
 RESERVED_PREFIX = "tamperlog."

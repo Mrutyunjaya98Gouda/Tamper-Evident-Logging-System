@@ -7,9 +7,10 @@ import sys
 from pathlib import Path
 
 from . import keys
+from .anchor import Anchoring, AnchorRefused, Witness
 from .files import head_path, segment_numbers, segment_path
 from .log import IntegrityError, KeyChangedError, TamperEvidentLog
-from .records import Head
+from .records import read_heads
 from .verify import verify_log
 
 
@@ -87,11 +88,21 @@ def _head(args: argparse.Namespace) -> int:
     return 0
 
 
-def _anchors(paths: list[str]) -> list[Head]:
-    """Every file holds one head for each line."""
-    return [
-        Head.from_bytes(line) for path in paths for line in Path(path).read_bytes().splitlines()
-    ]
+def _anchor(args: argparse.Namespace) -> int:
+    witness = Witness(args.witness, args.name, os.environ.get("TAMPERLOG_WITNESS_TOKEN", ""))
+    head = witness.anchor(_open(args))
+    print(f"The witness knows the log up to entry {head.size} of its newest segment.")
+    return 0
+
+
+def _witness(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    from .witness import create_witness
+
+    token = os.environ.get("TAMPERLOG_WITNESS_TOKEN", "")
+    uvicorn.run(create_witness(args.directory, args.name, token), host=args.host, port=args.port)
+    return 0
 
 
 def _verify(args: argparse.Namespace) -> int:
@@ -101,7 +112,7 @@ def _verify(args: argparse.Namespace) -> int:
         public_key=keys.load_public_key(args.public_key) if args.public_key else None,
         old_keys=[keys.load_mac_key(path) for path in args.old_key],
         old_public_keys=[keys.load_public_key(path) for path in args.old_public_key],
-        anchors=_anchors(args.anchor),
+        anchors=[head for path in args.anchor for head in read_heads(Path(path).read_bytes())],
         first_segment=args.first_segment,
     )
     if args.json:
@@ -129,7 +140,14 @@ def _serve(args: argparse.Namespace) -> int:
     tokens = {
         name: os.environ.get(f"TAMPERLOG_{name.upper()}_TOKEN", "") for name in ("write", "read")
     }
-    app = create_app(_open(args), write_token=tokens["write"], read_token=tokens["read"])
+    log = _open(args)
+    anchoring = None
+    if args.witness:
+        token = os.environ.get("TAMPERLOG_WITNESS_TOKEN", "")
+        anchoring = Anchoring(log, Witness(args.witness, args.name, token), args.anchor_seconds)
+    app = create_app(
+        log, write_token=tokens["write"], read_token=tokens["read"], anchoring=anchoring
+    )
     uvicorn.run(app, host=args.host, port=args.port)
     return 0
 
@@ -178,14 +196,28 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub.add_argument("--json", action="store_true")
 
+    sub = command("anchor", _anchor, "Send the current head to a witness", writes=True)
+    sub.add_argument("--witness", required=True, help="address, such as https://witness.example")
+    sub.add_argument("--name", required=True, help="name of this log at the witness")
+
+    sub = commands.add_parser("witness", help="Run a witness, on another machine than the log")
+    sub.add_argument("directory", help="where to store the heads")
+    sub.add_argument("--name", action="append", required=True, help="a log to accept")
+    sub.add_argument("--host", default="127.0.0.1")
+    sub.add_argument("--port", type=int, default=8001)
+    sub.set_defaults(run=_witness)
+
     sub = command("serve", _serve, "Run the REST API", writes=True)
     sub.add_argument("--host", default="127.0.0.1")
     sub.add_argument("--port", type=int, default=8000)
+    sub.add_argument("--witness", help="send heads to this witness regularly")
+    sub.add_argument("--name", default="log", help="name of this log at the witness")
+    sub.add_argument("--anchor-seconds", type=float, default=60)
 
     args = parser.parse_args(argv)
     try:
         return args.run(args)
-    except IntegrityError as e:
+    except (IntegrityError, AnchorRefused) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     except (OSError, ValueError, KeyChangedError, ImportError) as e:

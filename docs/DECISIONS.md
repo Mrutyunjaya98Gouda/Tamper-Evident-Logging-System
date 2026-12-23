@@ -2,6 +2,16 @@
 
 Why the project is the way it is. Newest first.
 
+## The witness checks proofs, not signatures
+
+It has no keys of the log, so there is nothing to steal and nothing to change at a rotation. Its protection is that it never forgets. The idea is that of witnesses in [Certificate Transparency and tile-based logs](https://github.com/C2SP/C2SP/blob/main/tlog-cosignature.md). Their formats are not used here: they describe one tree without segments, and need signed heads.
+
+The witness stores heads in a text file that is itself an anchor file, so a verification needs no running service.
+
+## Anchoring never blocks writing
+
+An unreachable witness must not stop an audit log, because an attacker could then switch off logging by cutting the network. A refusal does not stop it either: new entries are evidence too.
+
 ## A new key starts a new segment
 
 Key rotation and splitting a large log are one operation. A segment has one MAC key and at most one signing key, so nothing inside a file has to say which key belongs to which entry.

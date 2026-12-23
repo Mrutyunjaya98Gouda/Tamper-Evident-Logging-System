@@ -1,5 +1,6 @@
-"""Where a log keeps its files."""
+"""Where a log keeps its files, and how they get to the disk."""
 
+import fcntl
 import os
 import re
 from pathlib import Path
@@ -27,3 +28,22 @@ def segment_numbers(log_path: str | os.PathLike[str]) -> list[int]:
         if match and int(match[1]) > 1 and f"{int(match[1]):06d}" == match[1]:
             found.add(int(match[1]))
     return sorted(found)
+
+
+def flush(fd: int) -> None:
+    """Wait until the data is on the disk itself."""
+    if hasattr(fcntl, "F_FULLFSYNC"):  # On macOS, fsync stops at the drive's cache.
+        try:
+            fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+            return
+        except OSError:
+            pass  # not every file system supports it
+    os.fsync(fd)
+
+
+def flush_directory(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        flush(fd)
+    finally:
+        os.close(fd)
