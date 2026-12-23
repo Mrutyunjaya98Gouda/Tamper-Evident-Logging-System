@@ -20,6 +20,8 @@ tamperlog append logs/audit.log --key ~/.tamperlog/mac.key --signing-key ~/.tamp
 tamperlog verify logs/audit.log --key ~/.tamperlog/mac.key
 ```
 
+This project is not on PyPI. The package `tamperlog` there belongs to somebody else.
+
 Now delete the last line of `logs/audit.log` and verify again. It reports that entries were removed from the end, and the exit status is 1.
 
 From Python:
@@ -145,12 +147,12 @@ Memory use is about 240 bytes for each entry of the current segment, for proofs 
 ## Development
 
 ```bash
-pip install -e '.[dev]'
-pytest
+pip install --require-hashes -r requirements/dev.txt && pip install --no-deps -e .
+pytest -n auto
 ruff check . && ruff format --check .
 ```
 
-The tests cover the published Certificate Transparency vectors, random single-byte changes, writers that are killed halfway, four processes writing and rotating at once, a rotation that stops before every single change to the disk, forgeries with stolen keys, and an audit during writes. A second implementation of [the file format](docs/FORMAT.md) checks the files without using the package.
+The tests cover the published Certificate Transparency vectors, random single-byte changes, writers that are killed halfway, power cuts sector by sector (simulated), four processes writing and rotating at once, a rotation that stops before every single change to the disk, forgeries with stolen keys, and an audit during writes. A second implementation of [the file format](docs/FORMAT.md) checks the files without using the package. CI also fills a real file system, runs the services under systemd, and fuzzes the parser, the verifier and the witness guided by coverage.
 
 **Version 1 logs cannot be read by version 2.** See [CHANGELOG.md](CHANGELOG.md).
 

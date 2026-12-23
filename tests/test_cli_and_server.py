@@ -215,3 +215,22 @@ def test_a_server_with_old_keys_stops_writing(log, client, path):
     TamperEvidentLog.open(path, KEY).rotate(b"n" * 32)
     reply = call(client, "POST", "/entries", WRITE, json=ENTRY)
     assert reply.status_code == 503 and "keys were changed" in reply.text
+
+
+def test_other_kinds_of_keys_are_refused(tmp_path):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+    from tamperlog.keys import load_public_key
+
+    other = X25519PrivateKey.generate()
+    pem = serialization.Encoding.PEM
+    (tmp_path / "private").write_bytes(
+        other.private_bytes(pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    )
+    (tmp_path / "public").write_bytes(
+        other.public_key().public_bytes(pem, serialization.PublicFormat.SubjectPublicKeyInfo)
+    )
+    for load, file in ((load_signing_key, "private"), (load_public_key, "public")):
+        with pytest.raises(ValueError, match="not an Ed25519"):
+            load(tmp_path / file)

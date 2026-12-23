@@ -1,0 +1,50 @@
+# Runs when a tag such as v2.0.0 is pushed. The result is a draft, which a person publishes.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: Draft with packages, SBOM and provenance
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: The tag must be the version of the package
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" pyproject.toml
+      # The files that the tests of this run have used.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: release
+      - name: List what an installation with all extras is made of
+        run: |
+          cp requirements/server.txt release/requirements-server.txt
+          pip install cyclonedx-bom==9.0.2
+          cyclonedx-py requirements requirements/server.txt --pyproject pyproject.toml \
+            --output-file release/tamperlog.cdx.json
+          cd release && sha256sum -- * > SHA256SUMS
+      - uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4.1.1
+        with:
+          subject-checksums: release/SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "tamperlog ${GITHUB_REF_NAME#v}" --notes-file CHANGELOG.md release/*
+        env:
+          GH_TOKEN: ${{ github.token }}

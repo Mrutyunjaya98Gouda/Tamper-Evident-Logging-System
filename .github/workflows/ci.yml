@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -19,58 +20,118 @@ jobs:
           - os: macos-15-intel
             python: "3.13"
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
           cache: pip
-          cache-dependency-path: pyproject.toml
-      - run: pip install -e '.[dev]'
+          cache-dependency-path: requirements/dev.txt
+      - run: pip install --require-hashes -r requirements/dev.txt
+      - run: pip install --no-deps -e .
       - run: ruff check .
       - run: ruff format --check .
-      - run: pytest -q
+      - run: pytest -q -n auto --cov --cov-report=json --cov-report=term
+      - run: python tests/scripts/branches.py coverage.json
+
+  faults:
+    name: Full disk, quick start, upgrade
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements/dev.txt
+      - run: pip install --require-hashes -r requirements/dev.txt
+      - run: pip install --no-deps -e .
+      - run: sudo tests/scripts/full_disk.sh "$(which python)"
+      - run: tests/scripts/readme.sh
+      # The last version before segments were added.
+      - run: tests/scripts/upgrade.sh 2770bafe3fe185ca7a506882479ea41a48a664f6
 
   service:
     # Installs both services as the documentation says, and tests them under systemd.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: systemd-analyze security --offline=true --threshold=20 deploy/*.service
       - run: sudo tests/scripts/service.sh
 
-  upgrade:
+  fuzz:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [records, files, witness]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-      - uses: actions/setup-python@v5
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
-      - run: pip install '.[signing]'
-      # The last version before segments were added.
-      - run: tests/scripts/upgrade.sh 2770bafe3fe185ca7a506882479ea41a48a664f6
+          cache: pip
+          cache-dependency-path: requirements/dev.txt
+      - run: pip install --require-hashes -r requirements/dev.txt
+      - run: pip install --no-deps -e .
+      - run: pip install atheris==3.1.0
+      - run: python tests/fuzz/fuzz.py ${{ matrix.target }} -max_total_time=60
+
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip install pip-audit==2.10.1
+      - run: pip-audit --strict --require-hashes --disable-pip -r requirements/dev.txt
+      - run: pip-audit --strict --require-hashes --disable-pip -r requirements/server.txt
 
   package:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
-      - run: pip install build && python -m build
+          cache: pip
+          cache-dependency-path: requirements/dev.txt
+      - run: pip install --require-hashes -r requirements/dev.txt
+      - run: pip install --no-deps -e .
+      # The same source gives the same files, bit for bit.
+      - run: |
+          pip install build==1.6.1
+          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          python -m build && python -m build --wheel --outdir /tmp/again
+          cmp dist/*.whl /tmp/again/*.whl
       - name: The installed package works without extras
         run: |
           python -m venv /tmp/v && /tmp/v/bin/pip install dist/*.whl
           cd /tmp && mkdir logs && v/bin/tamperlog init logs/a.log --key-dir keys
           v/bin/tamperlog append logs/a.log --key keys/mac.key TEST ci
+          v/bin/tamperlog rotate logs/a.log --key keys/mac.key
           v/bin/tamperlog verify logs/a.log --key keys/mac.key
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
           path: dist/

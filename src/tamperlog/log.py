@@ -553,7 +553,7 @@ class TamperEvidentLog:
         link = self._link_to(number)
         segment = _Segment(self.path, number, link.log_id)
         try:
-            size = segment.read_on(link.size, None)
+            size = segment.read_on(link.size, self._key if link.mac_key == self._key_id else None)
         except FileNotFoundError as e:
             raise IntegrityError(f"Segment {number} of the log is missing.") from e
         if (

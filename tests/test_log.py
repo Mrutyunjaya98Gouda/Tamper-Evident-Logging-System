@@ -188,3 +188,26 @@ def test_proofs_can_be_checked_by_someone_else(log):
     consistency = json.loads(json.dumps(log.consistency_proof(old.size)))
     assert verify_consistency(old, log.head, consistency)
     assert not verify_consistency(log.head, old, consistency)
+
+
+def test_on_macos_the_cache_of_the_drive_is_flushed_too(path, monkeypatch):
+    """Imitated on Linux: which calls are made, not what the drive does."""
+    import fcntl
+
+    calls, fsyncs, real = [], [], os.fsync
+    supported = True
+
+    def fake(_fd, command):
+        calls.append(command)
+        if not supported:
+            raise OSError("not supported here")
+
+    monkeypatch.setattr(fcntl, "F_FULLFSYNC", 51, raising=False)
+    monkeypatch.setattr(fcntl, "fcntl", fake)
+    monkeypatch.setattr(os, "fsync", lambda fd: fsyncs.append(fd) or real(fd))
+    log = TamperEvidentLog.create(path, KEY)
+    log.append("E", "a")
+    assert set(calls) == {51} and not fsyncs
+    supported = False
+    log.append("E", "b")
+    assert fsyncs and log.verify().valid
