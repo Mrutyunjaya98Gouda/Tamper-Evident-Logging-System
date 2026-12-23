@@ -125,4 +125,4 @@ Take a shared lock on `NAME.lock` while you read the head and the length of `NAM
 
 ## Stability
 
-Any change to these rules gets a new number in `v`. Until 2.0.0 is released, the rules can still change. Segments were added before that release. They leave every older file valid.
+Any change to these rules gets a new number in `v`. They are final since the release of 2.0.0.
