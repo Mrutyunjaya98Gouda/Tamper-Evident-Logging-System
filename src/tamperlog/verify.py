@@ -207,6 +207,9 @@ def verify_log(
         reports.append(report)
         after = report
 
+    if not reports:  # only the start of an interrupted rotation
+        result.errors.append(f"Segment {first_segment} is missing.")
+        return result
     oldest = reports[-1].opening
     for anchor in anchors:  # those that belong to no segment here
         if oldest and anchor.log_id == oldest.previous.log_id:

@@ -506,6 +506,13 @@ def test_a_full_disk_during_a_rotation(log, path, monkeypatch):
     assert log.verify().valid and log.segment == 1
 
 
+def test_an_unfinished_segment_does_not_count_as_the_first_one(log, path):
+    segment_path(path, 2).write_bytes(b"")
+    assert verify_log(path, key=KEY).valid
+    result = verify_log(path, key=KEY, first_segment=2)
+    assert not result.valid and result.errors == ["Segment 2 is missing."]
+
+
 def test_an_unfinished_rotation_hides_nothing(path):
     """Entries in a segment whose predecessor was never closed are not thrown away."""
     log = TamperEvidentLog.create(path, KEY)
