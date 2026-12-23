@@ -1,6 +1,6 @@
 # File format, version 2
 
-A log is two files: `NAME` with the entries and `NAME.head` with the head. `NAME.lock` is empty and only used for locking.
+A log is two files: `NAME` with the entries and `NAME.head` with the head. `NAME.lock` is empty and only used for locking. A log that was rotated has more [segments](#segments), and each segment is such a pair of files. A log that was never rotated has no trace of segments.
 
 The files in [vectors](vectors) are an example log that covers the rules below. A second implementation can use them to check itself. The tests of this project rebuild them byte for byte.
 
@@ -51,6 +51,50 @@ Here `content` is the canonical JSON of the head without `mac` and `signature`. 
 
 The signature covers the entries through `root`, but not the `mac` of each entry. Somebody who verifies with the public key alone does not notice a changed `mac`. That changes nothing that the log says.
 
+## Segments
+
+A rotation finishes the current segment and continues in a new one. The keys can change only there. Rotation adds no fields, so whoever can check one file can check every segment by itself.
+
+The first segment is `NAME`. Segment 2 is `NAME.000002` with the head `NAME.000002.head`, and so on: the number has six digits, or more from 1,000,000 on. No file is ever renamed. Every segment has a `log_id` of its own, starts again with `seq` 0, and follows all the rules above. `NAME.lock` serves all segments.
+
+Event types that start with `tamperlog.` are reserved. There are two, and any other is an error. Both have the `actor` `tamperlog` and an empty `description`. A reader looks only at their `metadata`, which has exactly these fields:
+
+**`tamperlog.close`** is the last entry of every segment except the newest. It is made with the old keys and names the next segment.
+
+| Field | Meaning |
+|---|---|
+| `next_log_id` | `log_id` of the next segment |
+| `next_mac_key` | Name of its MAC key |
+| `next_public_key` | Its Ed25519 public key, 32 bytes in hexadecimal, or empty if it is not signed |
+
+**`tamperlog.open`** is entry 0 of every segment except the first. It is made with the new keys.
+
+| Field | Meaning |
+|---|---|
+| `segment` | Number of this segment, from 2 |
+| `previous` | Object with `log_id`, `size`, `root` and `last_hash` of the finished segment, as in its last head, and its `mac_key` and `public_key`, named as above |
+
+The name of a MAC key is `HMAC-SHA256(key, "tamperlog-key-id" 0x00)` in hexadecimal. It does not reveal the key.
+
+A reader checks each segment by itself, and then that:
+
+1. the numbers have no gaps, and every segment has the number that its `tamperlog.open` says. The first has no such entry,
+2. every segment except the newest ends with `tamperlog.close`, and the newest does not. **A closed segment without a next one means that somebody removed segments,**
+3. both entries describe their neighbour exactly, including its keys,
+4. the newest segment uses the current keys, and
+5. every older key that the reader was given made at least one segment. Otherwise, a thief of the current keys could have written everything again with those.
+
+A reader without the key of an older segment can still trust that segment, because the `previous` of the next one commits to all of its entries. But then the current keys are enough to rewrite it.
+
+A program that knows only single files must not read or continue a file that contains a reserved event type.
+
+### Rotating
+
+Under the lock: first write the next segment completely, with its `tamperlog.open` and its head. Then append `tamperlog.close` to the old segment and write its last head. After a crash:
+
+- If the old segment has no `tamperlog.close`, the next segment holds at most its first entry. The next writer removes it. If it holds more, that is an error.
+- If the old segment has it but its head does not count it yet, a writer with the old keys updates that head.
+
 ## Writing
 
 1. Take the lock on `NAME.lock`.
@@ -76,4 +120,4 @@ Take a shared lock on `NAME.lock` while you read the head and the length of `NAM
 
 ## Stability
 
-Any change to these rules gets a new number in `v`. Until 2.0.0 is released, the rules can still change.
+Any change to these rules gets a new number in `v`. Until 2.0.0 is released, the rules can still change. Segments were added before that release. They leave every older file valid.

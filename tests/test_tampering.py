@@ -2,13 +2,14 @@
 
 import json
 import shutil
+from dataclasses import replace
 
 import pytest
 from conftest import KEY
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from tamperlog import Head, IntegrityError, TamperEvidentLog, verify_log
+from tamperlog import Head, IntegrityError, KeyChangedError, TamperEvidentLog, verify_log
 from tamperlog.keys import create_signing_key
 from tamperlog.records import Entry, canonical
 from tamperlog.verify import head_path
@@ -153,7 +154,11 @@ def test_an_outsider_can_verify_with_the_public_key_only(path, tmp_path):
     log.append("LOGIN", "b")
     public = private.public_key()
     assert verify_log(path, public_key=public).valid
+    # Appending without the signing key would silently drop the signature.
+    with pytest.raises(KeyChangedError, match="signed"):
+        TamperEvidentLog.open(path, KEY)
     # The MAC key alone cannot forge the signature.
+    head_path(path).write_bytes(replace(log.head, signature="").to_bytes())
     shared_key_holder = TamperEvidentLog.open(path, KEY)
     shared_key_holder.append("LOGIN", "forged")
     assert not verify_log(path, public_key=public).valid

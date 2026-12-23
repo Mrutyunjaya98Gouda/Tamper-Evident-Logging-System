@@ -1,6 +1,12 @@
 """A log in which any change, removal or reordering of entries can be detected."""
 
-from .log import IntegrityError, TamperEvidentLog, verify_consistency, verify_inclusion
+from .log import (
+    IntegrityError,
+    KeyChangedError,
+    TamperEvidentLog,
+    verify_consistency,
+    verify_inclusion,
+)
 from .records import Entry, FormatError, Head
 from .verify import VerificationResult, verify_log
 
@@ -9,6 +15,7 @@ __all__ = [
     "FormatError",
     "Head",
     "IntegrityError",
+    "KeyChangedError",
     "TamperEvidentLog",
     "VerificationResult",
     "verify_consistency",

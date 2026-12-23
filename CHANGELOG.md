@@ -13,10 +13,12 @@ The project is now an installable package, `tamperlog`. The file format and the 
 - Several processes can write to one log. Version 1 corrupted the chain.
 - An entry stays out of memory if the disk write fails.
 - An entry that was changed on disk is refused when it is read, not only when the log is verified.
+- A signed log cannot be opened for writing without its signing key.
 - The Merkle tree follows RFC 9162. Version 1 allowed different logs with the same root.
 
 ### Added
 - Signed heads, anchors, consistency proofs, optional Ed25519 signatures, and a command line tool.
+- Rotation: `tamperlog rotate` finishes a file and continues in a new one, with new keys if you want. `--segment-mb` does it by size.
 - Test vectors for the file format in `docs/vectors`.
 
 ### Removed

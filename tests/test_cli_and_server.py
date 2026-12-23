@@ -80,7 +80,10 @@ def test_the_api(client):
     reply = call(client, "POST", "/entries", WRITE, json=ENTRY)
     assert reply.status_code == 201 and reply.json()["head"]["size"] == 6
     entry = reply.json()["entry"]
-    assert call(client, "GET", f"/entries/{entry['id']}", READ).json() == entry
+    assert call(client, "GET", f"/entries/{entry['id']}", READ).json() == {
+        "segment": 1,
+        "entry": entry,
+    }
     assert len(call(client, "GET", "/entries?limit=2&offset=1", READ).json()) == 2
     assert call(client, "GET", "/verify", READ).json()["valid"] is True
     assert (
@@ -154,3 +157,61 @@ def test_a_failed_init_leaves_no_keys_behind(tmp_path, capsys):
     assert main(["init", log, "--key-dir", str(keys)]) == 0
     assert main(["init", log, "--key-dir", str(tmp_path / "other")]) == 2
     assert not (tmp_path / "other" / "mac.key").exists()
+
+
+def test_rotation_on_the_command_line(tmp_path, capsys):
+    (tmp_path / "logs").mkdir()
+    log, k1, k2 = str(tmp_path / "logs" / "a.log"), tmp_path / "k1", tmp_path / "k2"
+
+    def write(keys):
+        return ["--key", str(keys / "mac.key"), "--signing-key", str(keys / "signing.pem")]
+
+    assert main(["init", log, "--key-dir", str(k1), "--sign"]) == 0
+    assert main(["append", log, *write(k1), "LOGIN", "alice"]) == 0
+    assert main(["rotate", log, *write(k1), "--new-key-dir", str(tmp_path / "logs")]) == 2
+    assert main(["rotate", log, *write(k1), "--sign"]) == 2
+    assert main(["rotate", log, *write(k1)]) == 0
+    assert main(["rotate", log, *write(k1), "--new-key-dir", str(k1)]) == 2
+    assert main(["rotate", log, *write(k1), "--new-key-dir", str(k2)]) == 0
+    assert main(["append", log, *write(k1), "LOGIN", "bob"]) != 0
+    assert main(["append", log, *write(k2), "--segment-mb", "0.0001", "LOGIN", "bob"]) == 0
+    assert main(["append", log, *write(k2), "--segment-mb", "0.0001", "LOGIN", "eve"]) == 0
+
+    capsys.readouterr()
+    anchors = tmp_path / "anchors.jsonl"
+    for number in ("1", "2", "3", "4"):
+        assert main(["head", log, "--segment", number]) == 0
+    assert main(["head", log]) == 0
+    anchors.write_text(capsys.readouterr().out)
+    check = ["verify", log, "--anchor", str(anchors)]
+    new, old = str(k2 / "mac.key"), str(k1 / "mac.key")
+    assert main([*check, "--key", new, "--old-key", old]) == 0
+    assert "in 4 segments" in capsys.readouterr().out
+    public = ["--public-key", str(k2 / "signing.pub.pem")]
+    assert main([*check, *public, "--old-public-key", str(k1 / "signing.pub.pem")]) == 0
+    assert main([*check, "--key", old]) == 1
+    assert main(["verify", log, "--key", new, "--first-segment", "3"]) == 0
+    assert main(["verify", log, "--key", new, "--old-key", old, "--first-segment", "3"]) == 1
+
+
+def test_the_api_after_a_rotation(log, client):
+    first = call(client, "GET", "/entries?limit=1", READ).json()[0]
+    log.rotate()
+    reply = call(client, "POST", "/entries", WRITE, json=ENTRY).json()
+    assert reply["segment"] == 2 and reply["head"]["size"] == 2
+    found = call(client, "GET", f"/entries/{first['id']}", READ).json()
+    assert found == {"segment": 1, "entry": first}
+    assert len(call(client, "GET", "/entries", READ).json()) == 5 + 1 + 2
+    assert len(call(client, "GET", "/entries?segment=2", READ).json()) == 2
+    proof = call(client, "GET", "/proofs/inclusion/0?segment=1", READ).json()
+    assert proof["entry_hash"] == first["entry_hash"] and proof["head"]["size"] == 6
+    for missing in ("/entries?segment=3", "/proofs/inclusion/0?segment=0"):
+        assert call(client, "GET", missing, READ).status_code == 404
+    assert call(client, "GET", "/proofs/consistency/1?segment=9", READ).status_code == 404
+    assert call(client, "GET", "/verify", READ).json()["segments"] == 2
+
+
+def test_a_server_with_old_keys_stops_writing(log, client, path):
+    TamperEvidentLog.open(path, KEY).rotate(b"n" * 32)
+    reply = call(client, "POST", "/entries", WRITE, json=ENTRY)
+    assert reply.status_code == 503 and "keys were changed" in reply.text

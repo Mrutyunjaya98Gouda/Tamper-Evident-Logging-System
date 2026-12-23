@@ -1,0 +1,29 @@
+# Decisions
+
+Why the project is the way it is. Newest first.
+
+## A new key starts a new segment
+
+Key rotation and splitting a large log are one operation. A segment has one MAC key and at most one signing key, so nothing inside a file has to say which key belongs to which entry.
+
+Every segment is a complete log of its own, with a Merkle tree and a head. The alternative was one tree over all files. It would allow one proof across segments, but it needs new fields in the head, and an old file could not be checked without the state of all earlier ones. Now a segment can be moved to an archive and still be checked there, and programs that already read the format need no change.
+
+## Segments are linked in both directions
+
+The link back lets the current key vouch for the whole history. The link forward, made with the old key, is what shows that newer segments were removed: otherwise, deleting the newest files would leave a valid, shorter log, without the attacker needing an old copy of anything.
+
+## The next segment is written before the old one is closed
+
+A crash can then never leave a closed segment without a next one. That state always means tampering, and a writer never repairs it. In the other order, a deleted segment would look like a crash.
+
+## No file is renamed
+
+Many tools rename the current file. That needs several steps that a crash can separate. Here, the current segment is the one with the highest number.
+
+## Old keys never lend trust to new ones
+
+The closing entry names the next keys, but a verifier trusts only the keys that it was given. Following the names automatically would let a thief of a retired key introduce new ones. Every old key that was given must have made a segment, because Linux's journald once accepted old entries that were sealed again with a newer key ([CVE-2023-31439](https://eprint.iacr.org/2023/867)).
+
+## A signed log can only be opened for writing with its signing key
+
+Otherwise the next head has no signature, and only somebody who checks signatures would notice. Starting to sign, or using another key, takes a rotation.

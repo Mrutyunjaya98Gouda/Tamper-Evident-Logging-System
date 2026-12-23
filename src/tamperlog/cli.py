@@ -7,35 +7,42 @@ import sys
 from pathlib import Path
 
 from . import keys
-from .log import IntegrityError, TamperEvidentLog
-from .records import FormatError, Head
-from .verify import head_path, verify_log
+from .files import head_path, segment_numbers, segment_path
+from .log import IntegrityError, KeyChangedError, TamperEvidentLog
+from .records import Head
+from .verify import verify_log
 
 
 def _open(args: argparse.Namespace) -> TamperEvidentLog:
     signing_key = keys.load_signing_key(args.signing_key) if args.signing_key else None
-    return TamperEvidentLog.open(args.log, keys.load_mac_key(args.key), signing_key)
+    segment_bytes = int(args.segment_mb * 1_000_000) if args.segment_mb is not None else None
+    key = keys.load_mac_key(args.key)
+    return TamperEvidentLog.open(args.log, key, signing_key, segment_bytes=segment_bytes)
+
+
+def _new_keys(directory: Path, log: str, sign: bool):
+    """Create a MAC key and perhaps a signing key in a directory away from the log."""
+    if directory.resolve() == Path(log).resolve().parent:
+        raise ValueError("Keep the key in a different directory from the log.")
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    names = ["mac.key", *(["signing.pem", "signing.pub.pem"] if sign else [])]
+    for name in names:
+        if (directory / name).exists():
+            raise FileExistsError(f"{directory / name} already exists.")
+    signing_key = None
+    if sign:
+        signing_key = keys.create_signing_key(directory / names[1], directory / names[2])
+    return keys.create_mac_key(directory / names[0]), signing_key
 
 
 def _init(args: argparse.Namespace) -> int:
     directory = Path(args.key_dir)
-    if directory.resolve() == Path(args.log).resolve().parent:
-        print("Keep the key in a different directory from the log.", file=sys.stderr)
-        return 2
     # Checked before any key is written, so that a failed attempt can be repeated.
     if not Path(args.log).parent.is_dir():
         raise FileNotFoundError(f"The directory {Path(args.log).parent} does not exist.")
-    for file in (Path(args.log), head_path(args.log)):
-        if file.exists():
-            raise FileExistsError(f"{file} already exists.")
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    key = keys.create_mac_key(directory / "mac.key")
-    signing_key = None
-    if args.sign:
-        signing_key = keys.create_signing_key(
-            directory / "signing.pem", directory / "signing.pub.pem"
-        )
-    TamperEvidentLog.create(args.log, key, signing_key)
+    if numbers := segment_numbers(args.log):
+        raise FileExistsError(f"{segment_path(args.log, numbers[0])} already exists.")
+    TamperEvidentLog.create(args.log, *_new_keys(directory, args.log, args.sign))
     print(f"Created {args.log}. Keys are in {directory}.")
     return 0
 
@@ -49,9 +56,42 @@ def _append(args: argparse.Namespace) -> int:
     return 0
 
 
-def _head(args: argparse.Namespace) -> int:
-    sys.stdout.write(head_path(args.log).read_text(encoding="ascii"))
+def _rotate(args: argparse.Namespace) -> int:
+    log = _open(args)
+    key = signing_key = None
+    if args.new_key_dir:
+        directory = Path(args.new_key_dir)
+        key, signing_key = _new_keys(directory, args.log, args.sign or bool(args.signing_key))
+        print(f"New keys are in {directory}.")
+    elif args.sign:
+        raise ValueError("--sign needs --new-key-dir")
+    try:
+        log.rotate(key, signing_key)
+    except BaseException:
+        if key is not None:
+            print(
+                f"The rotation failed. Keep both sets of keys until 'tamperlog verify {args.log}' "
+                "is valid with one of them.",
+                file=sys.stderr,
+            )
+        raise
+    print(f"The log continues in {segment_path(args.log, log.segment)}.")
+    if key is not None:
+        print("Use only the new keys from now on, and restart programs that write to this log.")
     return 0
+
+
+def _head(args: argparse.Namespace) -> int:
+    number = args.segment or max(segment_numbers(args.log), default=1)
+    sys.stdout.write(head_path(segment_path(args.log, number)).read_text(encoding="ascii"))
+    return 0
+
+
+def _anchors(paths: list[str]) -> list[Head]:
+    """Every file holds one head for each line."""
+    return [
+        Head.from_bytes(line) for path in paths for line in Path(path).read_bytes().splitlines()
+    ]
 
 
 def _verify(args: argparse.Namespace) -> int:
@@ -59,14 +99,17 @@ def _verify(args: argparse.Namespace) -> int:
         args.log,
         key=keys.load_mac_key(args.key) if args.key else None,
         public_key=keys.load_public_key(args.public_key) if args.public_key else None,
-        anchors=[Head.from_bytes(Path(p).read_bytes()) for p in args.anchor],
+        old_keys=[keys.load_mac_key(path) for path in args.old_key],
+        old_public_keys=[keys.load_public_key(path) for path in args.old_public_key],
+        anchors=_anchors(args.anchor),
+        first_segment=args.first_segment,
     )
     if args.json:
         print(json.dumps({"valid": result.valid, **vars(result)}, indent=2))
     else:
-        print(
-            f"{'VALID' if result.valid else 'NOT VALID'}: {result.size} entries, root {result.root}"
-        )
+        verdict = "VALID" if result.valid else "NOT VALID"
+        segments = f" in {result.segments} segments" if result.segments > 1 else ""
+        print(f"{verdict}: {result.size} entries{segments}, root {result.root}")
         for error in result.errors:
             print(f"  error: {error}")
         for note in result.notes:
@@ -102,6 +145,9 @@ def main(argv: list[str] | None = None) -> int:
         if writes:
             sub.add_argument("--key", required=True, help="MAC key file")
             sub.add_argument("--signing-key", help="Ed25519 private key (PEM)")
+            sub.add_argument(
+                "--segment-mb", type=float, help="start a new segment before one gets larger"
+            )
         return sub
 
     sub = command("init", _init, "Create a log and its keys")
@@ -114,12 +160,22 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_argument("description", nargs="?", default="")
     sub.add_argument("--metadata", default="{}", help="JSON object")
 
-    command("head", _head, "Print the current head. Store it somewhere else as an anchor")
+    sub = command("rotate", _rotate, "Finish the file and continue in a new one", writes=True)
+    sub.add_argument("--new-key-dir", help="also change the keys, and put the new ones here")
+    sub.add_argument("--sign", action="store_true", help="start to sign a log without signatures")
+
+    sub = command("head", _head, "Print the current head. Store it somewhere else as an anchor")
+    sub.add_argument("--segment", type=int, help="default: the newest")
 
     sub = command("verify", _verify, "Check the log on disk. Exit status 1 means tampering")
     sub.add_argument("--key", help="MAC key file: checks every entry")
     sub.add_argument("--public-key", help="Ed25519 public key (PEM): checks the head's signature")
-    sub.add_argument("--anchor", action="append", default=[], help="a head stored earlier")
+    for name in ("--old-key", "--old-public-key"):
+        sub.add_argument(name, action="append", default=[], help="a key from before a rotation")
+    sub.add_argument("--first-segment", type=int, default=1, help="older ones are in an archive")
+    sub.add_argument(
+        "--anchor", action="append", default=[], help="a file with heads that were stored earlier"
+    )
     sub.add_argument("--json", action="store_true")
 
     sub = command("serve", _serve, "Run the REST API", writes=True)
@@ -132,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
     except IntegrityError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    except (OSError, ValueError, FormatError, ImportError) as e:
+    except (OSError, ValueError, KeyChangedError, ImportError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
 

@@ -33,6 +33,13 @@ class RootBuilder:
             self._peaks.append(node_hash(self._peaks.pop(), right))
             size //= 2
 
+    def root_with(self, leaf: bytes) -> bytes:
+        """The root after one more leaf, without adding it."""
+        longer = RootBuilder()
+        longer.size, longer._peaks = self.size, [*self._peaks]
+        longer.add(leaf)
+        return longer.root()
+
     def root(self) -> bytes:
         if not self._peaks:
             return hashlib.sha256(b"").digest()
