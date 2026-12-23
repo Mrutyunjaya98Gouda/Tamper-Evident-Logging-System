@@ -45,6 +45,6 @@ jobs:
       - uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4.1.1
         with:
           subject-checksums: release/SHA256SUMS
-      - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "tamperlog ${GITHUB_REF_NAME#v}" --notes-file CHANGELOG.md release/*
+      - run: gh release create "$GITHUB_REF_NAME" --draft --prerelease --verify-tag --title "tamperlog ${GITHUB_REF_NAME#v}" --notes-file CHANGELOG.md release/*
         env:
           GH_TOKEN: ${{ github.token }}
