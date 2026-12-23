@@ -1,12 +1,10 @@
 # The same tests as in ci.yml on a Mac with Apple silicon. GitHub often has no free machine and
 # cancels the job, so it is not part of CI, and the README does not name this platform. A
-# cancelled run proves nothing: only a green one does.
+# cancelled run proves nothing: only a green one does. It runs once a week and by hand, so that
+# a missing machine does not mark a commit as failed.
 name: Apple silicon
 
 on:
-  push:
-    branches: [main]
-  pull_request:
   schedule:
     - cron: "17 5 * * 3"
   workflow_dispatch:
