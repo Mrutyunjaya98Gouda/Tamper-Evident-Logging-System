@@ -4,7 +4,9 @@ An append-only audit log for Python. If anyone without the key changes, removes,
 
 [![CI](https://github.com/Mrutyunjaya98Gouda/Tamper-Evident-Logging-System/actions/workflows/ci.yml/badge.svg)](https://github.com/Mrutyunjaya98Gouda/Tamper-Evident-Logging-System/actions/workflows/ci.yml)
 
-The core has no dependencies. It runs on Linux and Intel Macs with Python 3.11 or later. It has not been tested on Apple silicon.
+**State: beta.** Ten of twelve [readiness gates](docs/READINESS.md) are passed. The two open ones, supply chain and release, need the first release. There has been no independent security review.
+
+The core has no dependencies. It runs on Linux and macOS with Python 3.11 or later. CI tests Linux, and Macs with Apple silicon and with Intel.
 
 ## Try it
 
@@ -19,6 +21,8 @@ tamperlog append logs/audit.log --key ~/.tamperlog/mac.key --signing-key ~/.tamp
     LOGIN alice "Signed in" --metadata '{"ip": "10.0.0.1"}'
 tamperlog verify logs/audit.log --key ~/.tamperlog/mac.key
 ```
+
+This project is not on PyPI. The package `tamperlog` there belongs to somebody else.
 
 Now delete the last line of `logs/audit.log` and verify again. It reports that entries were removed from the end, and the exit status is 1.
 
@@ -64,7 +68,8 @@ tamperlog verify logs/audit.log --key ~/.tamperlog/mac.key --anchor anchors.json
 - **It cannot protect against a stolen MAC key.** Whoever has the key can write a new, valid history after the last anchor or the last [change of keys](#rotation). Anyone who can write to the log has this key, so keep signing and writing on a separate machine if that matters to you.
 - **It does not hide entries.** The log is plain JSON.
 - **It does not prove when something happened.** Timestamps come from the machine's clock.
-- **It has had no independent security review.**
+
+The [threat model](docs/THREAT_MODEL.md) names each attacker, what they can do, and the test for it.
 
 ## Rotation
 
@@ -105,6 +110,15 @@ If the log was rolled back, replaced or rewritten, `tamperlog anchor` ends with 
 
 ## How it works
 
+```mermaid
+flowchart LR
+    append[append] --> entry["Entry: hash of the entry before it, HMAC tag"]
+    entry --> tree[Merkle tree over all entries]
+    tree --> head["Head: size and root, HMAC tag, Ed25519 signature"]
+    head -- every minute --> witness[(Witness on a second machine)]
+    head -- rotation --> next["Next segment, perhaps with new keys. Names the last root"]
+```
+
 - Every entry holds the SHA-256 of the entry before it and an HMAC-SHA256 tag.
 - A signed **head** records the number of entries and the root of an [RFC 9162](https://www.rfc-editor.org/rfc/rfc9162#section-2.1) Merkle tree. It is replaced after every entry.
 - The head can also carry an Ed25519 signature. An auditor can then verify the whole log with the public key, and cannot write to it.
@@ -138,21 +152,30 @@ The server listens on `127.0.0.1`. To offer it to other machines, put it behind 
 
 ## Speed
 
-On a 4-core cloud machine (Xeon at 2.1 GHz, ext4), `benchmarks/bench.py 20000` measured about 650 appends a second, each one flushed to disk, and about 24,000 verified entries a second. Your numbers depend mostly on the disk.
+Measured on a cloud machine with 4 CPUs (Xeon at 2.8 GHz, ext4, Python 3.13) with `benchmarks/bench.py` and `benchmarks/load.py`. Your numbers depend mostly on the disk.
 
-Memory use is about 240 bytes for each entry of the current segment, for proofs and lookups. Opening a log reads only the current segment, so rotation also limits the start time.
+| | |
+|---|---|
+| Append, each one flushed to disk | 740 entries a second |
+| Append over REST | 300 a second with 1, 8 or 64 clients. With 64 clients, the median answer takes 0.2 s |
+| REST with 400 clients | Above 256 connections, the server refuses with 503. No confirmed entry was lost |
+| Verify | 17,000 entries a second |
+| Open a segment of 100,000 entries | 5 s |
+| Make a proof in it | 0.13 s |
+
+An entry like the ones in the benchmark needs about 420 bytes on the disk and 330 bytes of memory while its segment is the current one. Opening a log reads only the current segment, so [rotation](#rotation) limits memory and start time.
 
 ## Development
 
 ```bash
-pip install -e '.[dev]'
-pytest
-ruff check . && ruff format --check .
+./check.sh
 ```
 
-The tests cover the published Certificate Transparency vectors, random single-byte changes, writers that are killed halfway, four processes writing and rotating at once, a rotation that stops before every single change to the disk, forgeries with stolen keys, and an audit during writes. A second implementation of [the file format](docs/FORMAT.md) checks the files without using the package.
+The tests cover the published Certificate Transparency vectors, random single-byte changes, writers that are killed halfway, power cuts sector by sector (simulated), four processes writing and rotating at once, a rotation that stops before every single change to the disk, forgeries with stolen keys, and an audit during writes. A second implementation of [the file format](docs/FORMAT.md) checks the files without using the package. CI also fills a real file system, runs the services under systemd, and fuzzes the parser, the verifier and the witness guided by coverage.
 
 **Version 1 logs cannot be read by version 2.** See [CHANGELOG.md](CHANGELOG.md).
+
+See [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md) for reports of vulnerabilities.
 
 ## License
 

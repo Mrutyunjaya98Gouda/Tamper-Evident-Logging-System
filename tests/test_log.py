@@ -4,6 +4,7 @@ import json
 import multiprocessing
 import os
 import threading
+import time
 
 import pytest
 from conftest import KEY
@@ -160,9 +161,15 @@ def _write_until_killed(path):
 def test_killed_writers_never_break_the_log(log, path):
     context = multiprocessing.get_context("spawn")
     confirmed = len(log)
-    for delay in (0.6, 0.63, 0.67, 0.7):
+    for delay in (0, 0.03, 0.07, 0.1):
+        size = path.stat().st_size
         worker = context.Process(target=_write_until_killed, args=(path,))
         worker.start()
+        # A slow machine needs seconds to start it. Only a kill during writes is a test.
+        deadline = time.monotonic() + 60
+        while path.stat().st_size <= size:
+            assert worker.is_alive() and time.monotonic() < deadline
+            time.sleep(0.001)
         worker.join(delay)
         worker.kill()
         worker.join()
@@ -188,3 +195,31 @@ def test_proofs_can_be_checked_by_someone_else(log):
     consistency = json.loads(json.dumps(log.consistency_proof(old.size)))
     assert verify_consistency(old, log.head, consistency)
     assert not verify_consistency(log.head, old, consistency)
+
+
+def test_on_macos_the_cache_of_the_drive_is_flushed_too(path, monkeypatch):
+    """Imitated on Linux: which calls are made, not what the drive does."""
+    import fcntl
+
+    calls, fsyncs, real = [], [], os.fsync
+    supported = True
+
+    def fake(_fd, command):
+        calls.append(command)
+        if not supported:
+            raise OSError("not supported here")
+
+    monkeypatch.setattr(fcntl, "F_FULLFSYNC", 51, raising=False)
+    monkeypatch.setattr(fcntl, "fcntl", fake)
+    monkeypatch.setattr(os, "fsync", lambda fd: fsyncs.append(fd) or real(fd))
+    log = TamperEvidentLog.create(path, KEY)
+    log.append("E", "a")
+    assert set(calls) == {51} and not fsyncs
+    supported = False
+    log.append("E", "b")
+    assert fsyncs and log.verify().valid
+    # Linux does not have this command at all.
+    monkeypatch.delattr(fcntl, "F_FULLFSYNC")
+    calls.clear()
+    log.append("E", "c")
+    assert not calls and log.verify().valid

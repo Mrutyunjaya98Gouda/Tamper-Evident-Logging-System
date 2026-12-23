@@ -7,7 +7,9 @@ This was tested on Ubuntu 24.04, by the job `service` in [CI](../.github/workflo
 <!-- setup -->
 ```bash
 python3 -m venv /opt/tamperlog
-/opt/tamperlog/bin/pip install '.[server,signing]'
+# The exact versions that were tested, checked by their hashes.
+/opt/tamperlog/bin/pip install --require-hashes -r requirements/server.txt
+/opt/tamperlog/bin/pip install --no-deps .
 
 useradd --system --home-dir /var/lib/tamperlog --shell /usr/sbin/nologin tamperlog
 useradd --system --home-dir /var/lib/tamperlog-witness --shell /usr/sbin/nologin tamperlog-witness

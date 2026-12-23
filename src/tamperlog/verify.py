@@ -26,6 +26,7 @@ from .records import (
 
 MAX_ERRORS = 100
 
+NO_HEAD = "The head file is missing."
 INTERRUPTED = (
     "The last line is incomplete. A write was interrupted before it was "
     "confirmed, and the next write removes it."
@@ -68,7 +69,7 @@ def take_snapshot(path: str | os.PathLike[str]) -> Snapshot:
         try:
             heads[number] = Head.from_bytes(head_path(file).read_bytes())
         except FileNotFoundError:
-            heads[number] = "The head file is missing."
+            heads[number] = NO_HEAD
         except FormatError as e:
             heads[number] = f"The head file is damaged: {e}."
         sizes[number] = os.stat(file).st_size if file.exists() else None
@@ -189,15 +190,14 @@ def verify_log(
     reports: list[_Report] = []
     after: _Report | None = None
     # From the newest to the oldest, because each segment vouches for the one before it.
-    for number in range(last, first_segment - 1, -1):
-        if number not in snapshot.numbers:
-            after = _Report(number)
-            after.error("This segment is missing.", 0)
-            reports.append(after)
-            continue
+    present = [number for number in snapshot.numbers if number >= first_segment]
+    for number in reversed(present):
         report = _Report(number)
+        unused, used = list(anchors), set(keys.used)
         _check_segment(report, after, path, snapshot, keys, anchors)
         if after is None and _is_unfinished_rotation(report, path, snapshot):
+            # It does not count, so it must not answer for an anchor or an old key either.
+            anchors, keys.used = unused, used
             result.notes.append(
                 f"A rotation was interrupted before segment {number} was in use. "
                 "The next write removes it."
@@ -206,6 +206,16 @@ def verify_log(
             continue
         reports.append(report)
         after = report
+        before = max((n for n in present if n < number), default=first_segment - 1)
+        if before < number - 1:
+            after = _Report(number - 1)
+            missing = (
+                "This segment is missing."
+                if before == number - 2
+                else f"Segments {before + 1} to {number - 1} are missing."
+            )
+            after.error(missing, 0)
+            reports.append(after)
 
     if not reports:  # only the start of an interrupted rotation
         result.errors.append(f"Segment {first_segment} is missing.")
@@ -236,7 +246,7 @@ def verify_log(
                 "are in an archive, leave the keys out."
             )
 
-    result.segments = len(reports)
+    result.segments = sum(report.number in snapshot.numbers for report in reports)
     result.root = reports[0].builder.root().hex()
     for report in reversed(reports):
         result.size += report.builder.size
@@ -250,13 +260,26 @@ def verify_log(
     return result
 
 
+def is_unfinished_segment(file: Path, size: int, head: Head | str) -> bool:
+    """Whether a segment is what an interrupted rotation leaves: no entry of a user in it.
+
+    It has at most its first line, and either no head yet or one that counts only this line.
+    """
+    if head != NO_HEAD and not (isinstance(head, Head) and head.size == 1):
+        return False
+    with open(file, "rb") as f:
+        return len(f.readline(MAX_LINE_BYTES)) == size
+
+
 def _is_unfinished_rotation(
     report: _Report, path: str | os.PathLike[str], snapshot: Snapshot
 ) -> bool:
     """Whether the newest segment holds nothing yet, and the one before it was not closed."""
-    before = report.number - 1
-    size = snapshot.sizes[report.number]
-    if size is None or size > MAX_LINE_BYTES or report.builder.size > 1:
+    number, before = report.number, report.number - 1
+    size = snapshot.sizes[number]
+    if size is None or not is_unfinished_segment(
+        segment_path(path, number), size, snapshot.heads[number]
+    ):
         return False
     if not isinstance(snapshot.heads.get(before), Head) or snapshot.sizes[before] is None:
         return False

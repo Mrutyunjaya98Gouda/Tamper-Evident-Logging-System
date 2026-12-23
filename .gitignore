@@ -15,3 +15,6 @@ dist/
 *.log
 *.log.head
 *.log.lock
+coverage.json
+.coverage
+crash-*
