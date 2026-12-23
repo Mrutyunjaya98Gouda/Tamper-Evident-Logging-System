@@ -615,3 +615,83 @@ def test_other_spellings_of_a_segment_number_are_not_segments(log, path):
     for name in ("000001", "0000002", "2", "000002x", "00000٢"):
         (path.parent / f"{path.name}.{name}").write_bytes(b"")
     assert segment_numbers(path) == [1]
+
+
+def test_a_segment_whose_last_head_was_not_written_can_be_read(path):
+    """The state after a crash between the closing entry and its head."""
+    log = TamperEvidentLog.create(path, KEY)
+    fill(log, "one")
+    stale = head_path(path).read_bytes()
+    log.rotate()
+    log.rotate()
+    head_path(path).write_bytes(stale)
+    log = TamperEvidentLog.open(path, KEY)
+    assert [e.actor for e in log.entries(event_type="E")] == ["one-0", "one-1", "one-2"]
+    assert log.verify().valid
+    for use in (lambda: log.inclusion_proof(0, segment=1), lambda: log.head_of(1)):
+        with pytest.raises(IntegrityError, match="not the last head"):
+            use()
+    head_path(path).unlink()
+    with pytest.raises(IntegrityError, match="missing"):
+        log.head_of(1)
+    assert not log.verify().valid
+
+
+# ---- A faked interruption of a rotation ----
+
+
+def test_an_anchor_of_a_segment_that_looks_unfinished_still_counts(path):
+    log = TamperEvidentLog.create(path, KEY)
+    fill(log, "one")
+    early = path.read_bytes(), head_path(path).read_bytes()
+    log.rotate()
+    second = segment_path(path, 2)
+    empty = second.read_bytes(), head_path(second).read_bytes()
+    fill(log, "two")
+    anchor, newest = log.head, head_path(second).read_bytes()
+
+    path.write_bytes(early[0])
+    head_path(path).write_bytes(early[1])
+    second.write_bytes(empty[0])
+    # The newest head shows that entries were there.
+    for head in (newest, b"{}"):
+        head_path(second).write_bytes(head)
+        assert not verify_log(path, key=KEY).valid
+        with pytest.raises(IntegrityError):
+            TamperEvidentLog.open(path, KEY)
+    head_path(second).write_bytes(empty[1])
+    # Without an anchor, this is a true earlier state of the files.
+    assert verify_log(path, key=KEY).valid
+    assert not verify_log(path, key=KEY, anchors=[anchor]).valid
+    assert not log.verify().valid
+
+
+def test_an_unfinished_segment_does_not_prove_that_an_old_key_was_used(chain, path):
+    """A thief of the newest keys leaves a genuine old head there, as if it were in use."""
+    old = path.read_bytes(), head_path(path).read_bytes()
+    for file in files(path):
+        file.unlink()
+    forged = TamperEvidentLog.create(path, KEY3, SIGN3)
+    fill(forged, "forged")
+    second = segment_path(path, 2)
+    # Heads with one entry, from the time when the old keys were in use.
+    line = old[0].splitlines(keepends=True)[0]
+    entry = Entry.from_line(line)
+    tree = merkle.RootBuilder()
+    tree.add(merkle.leaf_hash(bytes.fromhex(entry.entry_hash)))
+    head = Head(Head.from_bytes(old[1]).log_id, 1, tree.root().hex(), entry.entry_hash, 1)
+    head = replace(head, mac=head.compute_mac(KEY), signature=SIGN.sign(head.signed_bytes()).hex())
+    second.write_bytes(line)
+    head_path(second).write_bytes(head.to_bytes())
+    for keys in (
+        {"key": KEY3, "old_keys": [KEY]},
+        {"public_key": SIGN3.public_key(), "old_public_keys": [SIGN.public_key()]},
+    ):
+        assert not verify_log(path, **keys).valid
+
+
+def test_a_huge_segment_number_does_not_stop_the_verification(log, path):
+    (path.parent / f"{path.name}.{10**15}").write_bytes(b"")
+    result = verify_log(path, key=KEY)
+    assert not result.valid and len(result.errors) < 10
+    assert f"Segment {10**15 - 1}: Segments 2 to {10**15 - 1} are missing." in result.errors

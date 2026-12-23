@@ -92,7 +92,7 @@ A program that knows only single files must not read or continue a file that con
 
 Under the lock: first write the next segment completely, with its `tamperlog.open` and its head. Then append `tamperlog.close` to the old segment and write its last head. After a crash:
 
-- If the old segment has no `tamperlog.close`, the next segment holds at most its first entry. The next writer removes it. If it holds more, that is an error.
+- If the old segment has no `tamperlog.close`, the next segment holds at most its first entry. The next writer removes it. If it holds more, or if its head counts more than one entry, that is an error. A verifier mentions the unfinished segment and then ignores it completely: it must not answer for an anchor or for an old key.
 - If the old segment has it but its head does not count it yet, a writer with the old keys updates that head.
 
 ## Writing

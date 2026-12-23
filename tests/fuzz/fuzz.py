@@ -62,18 +62,24 @@ class Files:
         base = "/dev/shm" if os.path.isdir("/dev/shm") else None  # noqa: S108
         self.folder = Path(tempfile.mkdtemp(dir=base))
         self.path = self.folder / "a.log"
-        log = TamperEvidentLog.create(self.path, KEYS[0])
-        for number, key in ((1, KEYS[1]), (2, None), (3, None)):
-            for i in range(3):
-                log.append("E", f"{number}-{i}", "é", {"n": [i, None, 1.5]})
-            if number < 3:
-                log.rotate(key)
         self.names = [
             name for n in (1, 2, 3) for name in (segment_path(self.path, n),
                                                  head_path(segment_path(self.path, n)))
         ]  # fmt: skip
-        self.genuine = {name: name.read_bytes() for name in self.names}
+        log = TamperEvidentLog.create(self.path, KEYS[0])
+        self.earlier: list[dict] = []
+        for number, key in ((1, KEYS[1]), (2, None), (3, None)):
+            for i in range(3):
+                self.earlier.append(self.read())
+                log.append("E", f"{number}-{i}", "é", {"n": [i, None, 1.5]})
+            self.earlier.append(self.read())
+            if number < 3:
+                log.rotate(key)
+        self.genuine, self.anchor = self.read(), log.head
         self.entries = [[e.content() for e in log.entries(segment=n)] for n in (1, 2, 3)]
+
+    def read(self) -> dict:
+        return {name: name.read_bytes() if name.exists() else None for name in self.names}
 
     def __call__(self, data: bytes) -> None:
         provider = atheris.FuzzedDataProvider(data)
@@ -91,25 +97,31 @@ class Files:
             verify_log(self.path, key=KEYS[1], old_keys=[KEYS[0]]).valid,
             verify_log(self.path, key=KEYS[1]).valid,
         ]
+        anchored = verify_log(self.path, key=KEYS[1], anchors=[self.anchor]).valid
         verify_log(self.path)
         try:
             log = TamperEvidentLog.open(self.path, KEYS[1])
             # Without the tags: with a new key, a reader cannot check those of old segments.
             seen = [e.content() for e in log.entries()]
-        except (IntegrityError, KeyChangedError, FileNotFoundError):
-            assert not any(valid), "valid, but it cannot be opened"
+        except (IntegrityError, KeyChangedError, FileNotFoundError) as e:
+            # After an interrupted change of keys, only the old key can finish it.
+            unfinished = "once with the old keys" in str(e)
+            assert unfinished or not any(valid), "valid, but it cannot be opened"
         else:
             # Somebody can move the oldest segments away. Reading then starts later, and only
-            # a verification reports it.
+            # a verification reports it. Files that were copied earlier can show an earlier
+            # state, and only an anchor reports that.
             oldest = next(n for n, name in enumerate(self.names) if state[name] is not None) // 2
-            assert seen == [e for s in self.entries[oldest:] for e in s], "other entries"
+            genuine = [e for s in self.entries[oldest:] for e in s]
+            assert seen == genuine[: len(seen)], "other entries"
+            assert not any(valid) or oldest == 0, "valid without the first segment"
             assert all(valid) or state != self.genuine, "genuine, but not valid"
-        if any(valid):
-            assert seen == [e for s in self.entries for e in s], "a changed log is valid"
+            assert not anchored or seen == genuine, "valid with an anchor, but entries are gone"
+        assert valid[1] or not anchored, "an anchor made an invalid log valid"
 
     def change(self, provider, state: dict, name: Path) -> None:
         content = state.get(name) or b""
-        kind = provider.ConsumeIntInRange(0, 9)
+        kind = provider.ConsumeIntInRange(0, 13)
         lines = content.splitlines(keepends=True)
         if kind == 0:  # overwrite, insert or remove bytes
             at = provider.ConsumeIntInRange(0, len(content))
@@ -146,6 +158,17 @@ class Files:
             state[name] = replace(head, size=size).to_bytes()
         elif kind == 7:
             state[name] = content + provider.ConsumeBytes(20)
+        elif kind >= 12:  # put back all segments, some a moment later than others
+            at = provider.ConsumeIntInRange(0, len(self.earlier) - 2)
+            for i, each in enumerate(self.names):
+                if i % 2 == 0:
+                    copy = self.earlier[at + provider.ConsumeIntInRange(0, 1)]
+                state[each] = copy[each]
+        elif kind >= 10:  # put back what was there earlier
+            copy = provider.PickValueInList(self.earlier)
+            first = self.names.index(name) // 2 * 2
+            for each in self.names[first : first + 2] if kind == 10 else [name]:
+                state[each] = copy[each]
         elif kind >= 8:  # remove a whole segment, or put another one there
             at = self.names.index(name) // 2 * 2
             other = provider.ConsumeIntInRange(0, 2) * 2

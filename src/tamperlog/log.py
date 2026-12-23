@@ -42,7 +42,7 @@ from .records import (
     mac_key_id,
     read_link,
 )
-from .verify import VerificationResult, take_snapshot, verify_log
+from .verify import VerificationResult, is_unfinished_segment, take_snapshot, verify_log
 
 CACHED_SEGMENTS = 2  # finished segments that stay in memory after somebody read them
 
@@ -472,15 +472,11 @@ class TamperEvidentLog:
     def _remove_unfinished_segment(self, number: int) -> None:
         """Undo a rotation that was interrupted before the old segment was closed."""
         path = segment_path(self.path, number)
-        try:
-            with open(path, "rb") as f:
-                f.readline(MAX_LINE_BYTES)
-                more = f.read(1)
-        except FileNotFoundError:
-            if head_path(path).exists():
-                raise IntegrityError(f"Segment {number} has a head but no entries.") from None
+        if not path.exists() and not head_path(path).exists():
             return
-        if more:
+        snapshot = take_snapshot(self.path)
+        size = snapshot.sizes.get(number)
+        if size is None or not is_unfinished_segment(path, size, snapshot.heads[number]):
             raise IntegrityError(
                 f"Segment {number} has entries, but segment {number - 1} was never finished."
             )
@@ -509,7 +505,7 @@ class TamperEvidentLog:
 
     def head_of(self, segment: int) -> Head:
         """The current head of one segment."""
-        return self._get_segment(segment).head
+        return self._head_for(self._get_segment(segment))
 
     def refresh(self) -> None:
         """Pick up entries from other processes."""
@@ -563,17 +559,27 @@ class TamperEvidentLog:
             or segment.tree.root().hex() != link.root
         ):
             raise IntegrityError(f"Segment {number} was changed on disk.")
-        try:
-            segment.head = Head.from_bytes(head_path(segment.path).read_bytes())
-        except (FormatError, FileNotFoundError) as e:
-            raise IntegrityError(f"The head of segment {number} is damaged or missing.") from e
-        if (segment.head.log_id, segment.head.size, segment.head.root) != (
-            link.log_id,
-            link.size,
-            link.root,
-        ):
-            raise IntegrityError(f"The head of segment {number} was changed on disk.")
         return segment
+
+    def _head_for(self, segment: _Segment) -> Head:
+        """The head that goes with a proof. That of a finished segment is read on demand.
+
+        Its entries can be read without it, because the next segment vouches for them.
+        """
+        if segment.head is None:
+            name = head_path(segment.path).name
+            try:
+                head = Head.from_bytes(head_path(segment.path).read_bytes())
+            except (FormatError, FileNotFoundError) as e:
+                raise IntegrityError(f"{name} is damaged or missing.") from e
+            if (head.log_id, head.size, head.root) != (
+                segment.log_id,
+                segment.tree.size,
+                segment.tree.root().hex(),
+            ):
+                raise IntegrityError(f"{name} is not the last head of its segment.")
+            segment.head = head
+        return segment.head
 
     def _link_to(self, number: int) -> Link:
         """What the segment after ``number`` says about it, going back from the current one."""
@@ -689,7 +695,7 @@ class TamperEvidentLog:
                 "seq": seq,
                 "entry_hash": found.entry(seq).entry_hash,
                 "proof": [p.hex() for p in proof],
-                "head": found.head.to_dict(),
+                "head": self._head_for(found).to_dict(),
             }
 
     def consistency_proof(self, old_size: int, segment: int | None = None) -> dict[str, Any]:
@@ -701,7 +707,7 @@ class TamperEvidentLog:
                 "segment": found.number,
                 "old_size": old_size,
                 "proof": [p.hex() for p in proof],
-                "head": found.head.to_dict(),
+                "head": self._head_for(found).to_dict(),
             }
 
 
