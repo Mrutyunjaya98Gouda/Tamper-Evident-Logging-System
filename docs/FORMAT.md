@@ -12,7 +12,7 @@ Every record is one JSON object, written in exactly one way. A reader must refus
 - There are no spaces outside of text.
 - Text is ASCII. `"` and `\` are written `\"` and `\\`. The control characters with a short form are written `\b`, `\f`, `\n`, `\r` and `\t`. Every other character outside of U+0020 to U+007E is written `\uXXXX` in lower-case hexadecimal, as a surrogate pair above U+FFFF. `/` is not escaped.
 - Text must be valid Unicode. Half of a surrogate pair is refused.
-- Integers have no exponent, no fraction, no leading zeros and no `-0`. They have no size limit in `metadata`, so use text for large ones if other languages read the log.
+- Integers have no exponent, no fraction, no leading zeros and no `-0`. In `metadata` they can have up to 4,300 digits, so use text for large ones if other languages read the log.
 - Other numbers are 64-bit floating point, written as Python's `repr` does: the shortest digits that give the same value back, always with `.0` or an exponent, and with an exponent of at least two digits below 1e-4 and from 1e16 (`1.0`, `1e-07`, `1e+16`). `NaN` and infinity are refused. **Other languages write these differently, so prefer integers and text in `metadata`.**
 - `metadata` has at most 64 levels of objects and lists, counting itself.
 
@@ -49,7 +49,9 @@ One line per entry, ending with `\n`, at most 1,048,576 bytes with the `\n`. All
 
 Here `content` is the canonical JSON of the head without `mac` and `signature`. The head is one line that ends with `\n`.
 
-The signature covers the entries through `root`, but not the `mac` of each entry. Somebody who verifies with the public key alone does not notice a changed `mac`. That changes nothing that the log says.
+The signature covers the entries through `root`, but not the `mac` of each entry or of the head. Somebody who verifies with the public key alone does not notice a changed `mac`. That changes nothing that the log says.
+
+**A reader that was given a public key must refuse entries of a signed log that the head does not count,** also if their `mac` is right. Otherwise, somebody who has the MAC key and any old signed head could put that head back and write everything after it again.
 
 ## Segments
 
@@ -93,7 +95,7 @@ A program that knows only single files must not read or continue a file that con
 Under the lock: first write the next segment completely, with its `tamperlog.open` and its head. Then append `tamperlog.close` to the old segment and write its last head. After a crash:
 
 - If the old segment has no `tamperlog.close`, the next segment holds at most its first entry. The next writer removes it. If it holds more, or if its head counts more than one entry, that is an error. A verifier mentions the unfinished segment and then ignores it completely: it must not answer for an anchor or for an old key.
-- If the old segment has it but its head does not count it yet, a writer with the old keys updates that head.
+- If the old segment has it but its head does not count it yet, a writer with the old keys updates that head. In a signed log it removes the entry instead, as [below](#writing), and then the next segment.
 
 ## Writing
 
@@ -103,7 +105,10 @@ Under the lock: first write the next segment completely, with its `tamperlog.ope
 4. Write the entry and flush it to disk.
 5. Write the new head to a temporary file, flush it, and rename it over the old one.
 
-After a crash between steps 4 and 5, the log has one authentic entry more than its head. The next writer updates the head. If `append` raises an error in step 5, the entry is in the log even though the caller saw an error.
+After a crash between steps 4 and 5, the file has one entry more than its head counts. No caller got a confirmation for it.
+
+- In a log without signatures, the entry is authentic, and the next writer updates the head.
+- In a signed log, the next writer removes the entry. It must never sign it: the `mac` only proves that somebody with the MAC key wrote it. If there is more than one such entry, that is no crash, and the writer stops.
 
 ## Interrupted writes
 

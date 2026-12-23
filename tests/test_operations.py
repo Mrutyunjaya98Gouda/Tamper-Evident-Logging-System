@@ -249,6 +249,9 @@ def test_a_damaged_head_does_not_reach_the_backup(log, path, tmp_path, capsys):
     good = (copy / path.name).read_bytes()
     assert main(["backup", str(path), str(copy)]) == 1  # like any other sign of tampering
     assert (copy / path.name).read_bytes() == good and verify_log(copy / path.name, key=KEY).valid
+    (tmp_path / "empty").mkdir()
+    assert main(["backup", str(path), str(tmp_path / "empty")]) == 2
+    assert list((tmp_path / "empty").iterdir()) == []
 
 
 @pytest.mark.parametrize("change", ["tag", "signature", "older"])

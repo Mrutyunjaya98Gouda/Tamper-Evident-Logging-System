@@ -24,5 +24,11 @@ The project is now an installable package, `tamperlog`. The file format and the 
 - Rotation: `tamperlog rotate` finishes a file and continues in a new one, with new keys if you want. `--segment-mb` does it by size.
 - Test vectors for the file format in `docs/vectors`.
 
+### Fixed before the release, by a separate review
+None of this was ever in a released version.
+- With the MAC key and an old signed head, somebody could write the later part of a signed log again. A verifier with both keys accepted it, and the next writer signed it. A thief of the newest keys could shorten older files in the same way.
+- Ctrl-C during a rotation could leave a log that counted as tampered with.
+- A changed head could replace the good one in a backup. `tamperlog backup` now takes `--public-key` or `--key`.
+
 ### Removed
 - The documentation described Ed25519 signatures and a write-ahead log that did not exist. Signatures now do. There is no write-ahead log.

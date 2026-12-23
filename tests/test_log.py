@@ -8,10 +8,12 @@ import time
 
 import pytest
 from conftest import KEY
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from tamperlog import TamperEvidentLog, verify_consistency, verify_inclusion, verify_log
+from tamperlog.records import Head
 from tamperlog.verify import head_path
 
 
@@ -152,18 +154,26 @@ def test_processes(log, path):
         assert [e.metadata["i"] for e in log.entries(actor=f"p{n}")] == list(range(25))
 
 
-def _write_until_killed(path):
-    log = TamperEvidentLog.open(path, KEY)
+def _write_until_killed(path, seed):
+    log = TamperEvidentLog.open(path, KEY, _signing_key(seed))
     while True:
         log.append("K", "k", "x" * 500)
 
 
-def test_killed_writers_never_break_the_log(log, path):
+def _signing_key(seed):
+    return Ed25519PrivateKey.from_private_bytes(seed) if seed else None
+
+
+@pytest.mark.parametrize("seed", [None, b"s" * 32])
+def test_killed_writers_never_break_the_log(path, seed):
     context = multiprocessing.get_context("spawn")
+    log = TamperEvidentLog.create(path, KEY, _signing_key(seed))
+    for _ in range(5):
+        log.append("LOGIN", "a")
     confirmed = len(log)
     for delay in (0, 0.03, 0.07, 0.1):
         size = path.stat().st_size
-        worker = context.Process(target=_write_until_killed, args=(path,))
+        worker = context.Process(target=_write_until_killed, args=(path, seed))
         worker.start()
         # A slow machine needs seconds to start it. Only a kill during writes is a test.
         deadline = time.monotonic() + 60
@@ -175,9 +185,12 @@ def test_killed_writers_never_break_the_log(log, path):
         worker.join()
         result = verify_log(path, key=KEY)
         assert result.valid, result.errors
-        size = len(TamperEvidentLog.open(path, KEY))
-        assert size >= confirmed
-        confirmed = size
+        # Whatever a head covers can have been confirmed to a caller.
+        confirmed = max(confirmed, Head.from_bytes(head_path(path).read_bytes()).size)
+        again = TamperEvidentLog.open(path, KEY, _signing_key(seed))
+        assert len(again) >= confirmed
+        assert again.verify().valid
+        confirmed = len(again)
     assert confirmed > 5
 
 
