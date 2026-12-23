@@ -82,10 +82,10 @@ Messages go to standard error, one JSON object per line. Alert on `"level": "cri
 ## Backup and restore
 
 ```bash
-tamperlog backup /var/lib/tamperlog/audit.log /backup/tamperlog
+tamperlog backup /var/lib/tamperlog/audit.log /backup/tamperlog --public-key signing.pub.pem
 ```
 
-This works while the log is in use, and copies only files that changed. It refuses to replace a backup that the log does not continue, because then one of the two was changed. Back up the keys separately. A copy of the log beside its keys can be rewritten.
+This works while the log is in use, and copies only files that changed. It refuses to change a backup if the log is not valid or does not continue it, because then one of the two was changed. **Give a key.** Without `--public-key` or `--key`, it cannot tell forged new entries from genuine ones. If the log is not signed, use `--key` on a machine that may know it. Back up the keys separately. A copy of the log beside its keys can be rewritten.
 
 To restore, stop the service, move the damaged files away, copy the backup back, set the owner, and verify it with the anchors:
 
@@ -110,6 +110,14 @@ Do it regularly, and at once if a key may be known to somebody else. In that cas
 ## Archiving old files
 
 Every file except the newest is finished. Move a finished file together with its `.head`, always the oldest first, and give the number of the first remaining one to `verify` and `serve`: `--first-segment 3`. The archived files can still be verified by themselves: `tamperlog verify archive/audit.log --key old-mac.key` reports a missing segment after the last one, and nothing else.
+
+If you use anchors, archive a file only after its last head was anchored. A verification with `--first-segment` refuses anchors of archived segments, because it cannot tell them from those of a log that was replaced. Leave out exactly those whose segments are in the archive:
+
+<!-- archive -->
+```bash
+grep -oh '"log_id":"[0-9a-f]*"' archive/audit.log*.head > archived-ids
+grep -vFf archived-ids audit.jsonl > anchors.jsonl
+```
 
 ## Access for an auditor
 
@@ -136,5 +144,7 @@ Stop the service, make a backup, install the new version, and start the service.
 | `The log has new keys since segment N` | Restart the program with the new keys |
 | `Entries were removed from the end` | The log is shorter than its head says. This is no crash: a crash never removes confirmed entries |
 | `Segment N is missing` | Files were removed, or archived. See [above](#archiving-old-files) |
+| `not covered by the signed head` | One entry: a crash during a write that was never confirmed, and the next write removes it. If it says so again, or there are more, somebody with the MAC key wrote them |
 | `made no segment here` | You gave an old key whose segments are not here. If they are not in an archive, the log was rewritten |
+| `An anchor belongs to a different log, or to a segment that is not here` | The log was replaced, or the anchor is of an [archived](#archiving-old-files) segment |
 | `The last line is incomplete` | A crash during a write that was never confirmed. The next write removes it |

@@ -2,6 +2,12 @@
 
 Why the project is the way it is. Newest first.
 
+## What a signature does not cover does not count
+
+After a crash, a log can have one entry that its head does not count yet. The MAC proves that somebody with the key wrote it, so the first version kept it, and the next writer signed it. The review before 2.0.0 showed that this gave the signature away: with the MAC key and any old signed head, which every client gets as a receipt, somebody could write everything after that head again. The verifier called it valid if it had both keys, and refused it only if it had just the public one.
+
+Now a signed log loses such an entry. That is allowed, because `append` had not returned. The alternative, to sign the next head before the entry is written, needs one more flush for each entry or a new file.
+
 ## The witness checks proofs, not signatures
 
 It has no keys of the log, so there is nothing to steal and nothing to change at a rotation. Its protection is that it never forgets. The idea is that of witnesses in [Certificate Transparency and tile-based logs](https://github.com/C2SP/C2SP/blob/main/tlog-cosignature.md). Their formats are not used here: they describe one tree without segments, and need signed heads.

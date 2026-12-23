@@ -30,9 +30,10 @@ An auditor trusts the keys and the anchors that they hold, and this program on t
 |---|---|---|---|
 | Can change the files, has no key | Change, remove, reorder or insert entries. Remove, exchange or shorten segments | The current MAC key or public key | `test_tampering.py`, `test_segments.py`, fuzz target `files` |
 | Same, and copied the files earlier | Put back log and head together | An anchor, or the process that is still running | `test_a_rollback_with_an_old_head_needs_an_anchor_or_a_live_process`, `test_a_rollback_is_refused_and_can_be_proven` |
-| Has the MAC key, but not the signing key | Write entries with valid tags | The public key | `test_an_outsider_can_verify_with_the_public_key_only` |
+| Has the MAC key, but not the signing key | Write entries with valid tags, and put back old signed heads | The public key, with or without the MAC key. A writer does not sign their entries | `test_partial_thieves.py`, `test_an_outsider_can_verify_with_the_public_key_only` |
 | Took over the log machine, has all current keys | Rewrite everything since the last change of keys | Anchors, for everything before the last one | `test_a_new_log_under_the_same_name_is_refused`, `test_a_rewritten_older_segment_is_refused` |
-| Same | Rewrite segments from before the last change of keys | The old MAC keys or old public keys, if they were taken off the machine | `test_the_newest_keys_cannot_rewrite_older_segments`, `test_the_newest_keys_cannot_shorten_an_older_segment` |
+| Same | Rewrite segments from before the last change of keys | The old MAC keys or old public keys, if they were taken off the machine | `test_the_newest_keys_cannot_rewrite_older_segments`, `test_the_newest_keys_cannot_shorten_an_older_segment`, `test_the_newest_keys_never_change_an_older_segment` |
+| Can change the files, and has another log with the same keys | Put that log in the place of this one | An anchor. Better, give every log its own keys | `test_a_replaced_log` |
 | Found a retired key | Nothing that is accepted | The current key | `test_a_retired_key_is_worthless` |
 | Has the write token | Add entries, also false or very many ones. Cannot read, change or remove | Not an attack on the log. The entries stay | `test_writers_cannot_read_and_readers_cannot_write` |
 | Has the token of the witness | Send false heads, so that the real log is refused | The refusal. False heads never make a changed log valid | `test_wrong_proofs_are_refused`, `test_access_to_the_witness` |

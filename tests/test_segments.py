@@ -4,7 +4,9 @@ import json
 import multiprocessing
 import os
 import shutil
+import subprocess
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from conftest import KEY
@@ -14,7 +16,7 @@ from hypothesis import strategies as st
 
 from tamperlog import IntegrityError, KeyChangedError, TamperEvidentLog, merkle, verify_log
 from tamperlog.files import head_path, segment_numbers, segment_path
-from tamperlog.records import Closing, Entry, Head, genesis_hash, mac_key_id
+from tamperlog.records import Closing, Entry, Head, genesis_hash, mac_key_id, read_heads
 
 KEY2, KEY3 = b"2" * 32, b"3" * 32
 SIGN, SIGN2, SIGN3 = (Ed25519PrivateKey.from_private_bytes(bytes([n]) * 32) for n in (1, 2, 3))
@@ -695,3 +697,62 @@ def test_a_huge_segment_number_does_not_stop_the_verification(log, path):
     result = verify_log(path, key=KEY)
     assert not result.valid and len(result.errors) < 10
     assert f"Segment {10**15 - 1}: Segments 2 to {10**15 - 1} are missing." in result.errors
+
+
+@pytest.mark.parametrize("signing_key", [None, SIGN])
+@pytest.mark.parametrize("call", range(1, 12))
+def test_an_interrupted_command_does_not_break_a_rotation(path, monkeypatch, signing_key, call):
+    """Ctrl-C is no power cut: the program goes on and cleans up after itself."""
+    log = TamperEvidentLog.create(path, KEY, signing_key)
+    fill(log, "one")
+    real, calls = os.fsync, []
+
+    def interrupted(fd):
+        calls.append(1)
+        if len(calls) == call:
+            raise KeyboardInterrupt
+        real(fd)
+
+    monkeypatch.setattr(os, "fsync", interrupted)
+    try:
+        log.rotate()
+    except KeyboardInterrupt:
+        pass
+    monkeypatch.undo()
+    result = verify_log(path, key=KEY)
+    assert result.valid, result.errors
+    for again in (log, TamperEvidentLog.open(path, KEY, signing_key)):
+        again.append("E", "after")
+        assert again.verify().valid
+    assert [e.actor for e in log.entries(event_type="E")][:3] == ["one-0", "one-1", "one-2"]
+
+
+def test_anchors_after_archiving_as_documented(path):
+    """OPERATIONS.md says how to leave out the anchors of archived segments, and only those."""
+    text = (Path(__file__).parent.parent / "docs/OPERATIONS.md").read_text()
+    commands = text.split("<!-- archive -->\n```bash\n")[1].split("```")[0]
+    log = TamperEvidentLog.create(path, KEY)
+    archive = path.parent / "archive"
+    archive.mkdir()
+    with open(path.parent / "audit.jsonl", "wb") as anchors:
+        for name in ("one", "two", "three", "four"):
+            fill(log, name)
+            anchors.write(log.head.to_bytes())
+            log.rotate()
+        log.append("E", "five")
+        removed = TamperEvidentLog.create(path.parent / "other.log", KEY).head
+    for number in (1, 2, 3):
+        file = segment_path(path, number)
+        file.rename(archive / file.name)
+        head_path(file).rename(archive / head_path(file).name)
+
+    def valid():
+        subprocess.run(["bash", "-ec", commands], cwd=path.parent, check=True)
+        heads = list(read_heads((path.parent / "anchors.jsonl").read_bytes()))
+        return verify_log(path, key=KEY, anchors=heads, first_segment=4).valid
+
+    assert valid()
+    # An anchor of a segment that is in neither place is still an alarm.
+    with open(path.parent / "audit.jsonl", "ab") as anchors:
+        anchors.write(removed.to_bytes())
+    assert not valid()

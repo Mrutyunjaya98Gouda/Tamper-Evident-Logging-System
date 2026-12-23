@@ -179,10 +179,16 @@ def _run_server(app, args: argparse.Namespace) -> None:
 
 
 def _backup(args: argparse.Namespace) -> int:
-    result = back_up(args.log, args.directory)
+    result = back_up(
+        args.log,
+        args.directory,
+        key=keys.load_mac_key(args.key) if args.key else None,
+        public_key=keys.load_public_key(args.public_key) if args.public_key else None,
+    )
     for error in result.errors:
         print(f"error: {error}", file=sys.stderr)
-    print(f"Copied {result.size} entries to {args.directory}. Verify the copy with your key.")
+    hint = "" if result.authenticated else " Verify the copy with your key."
+    print(f"Copied {result.size} entries to {args.directory}.{hint}")
     return 0 if result.valid else 1
 
 
@@ -241,6 +247,8 @@ def main(argv: list[str] | None = None) -> int:
 
     sub = command("backup", _backup, "Copy a log that is in use")
     sub.add_argument("directory", help="where to put the copy. An older copy there is updated")
+    sub.add_argument("--key", help="MAC key file: refuse a log that is not valid with it")
+    sub.add_argument("--public-key", help="Ed25519 public key (PEM): the same without a secret")
 
     sub = command("anchor", _anchor, "Send the current head to a witness", writes=True)
     sub.add_argument("--witness", required=True, help="address, such as https://witness.example")

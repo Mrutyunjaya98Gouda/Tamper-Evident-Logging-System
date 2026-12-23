@@ -154,8 +154,9 @@ def verify_log(
 
     ``key`` checks every entry and the head. ``public_key`` checks the head's
     Ed25519 signature, which commits to every entry, so an outside party can
-    verify a log without being able to write to it. Both are the current keys, and
-    the newest segment must use them.
+    verify a log without being able to write to it. With it, nothing counts that the
+    signature does not cover. Both are the current keys, and the newest segment must
+    use them.
 
     ``old_keys`` and ``old_public_keys`` were used before a rotation. They are
     optional, because every segment commits to the one before it. With them, even
@@ -234,8 +235,8 @@ def verify_log(
                 )
         else:
             result.errors.append(
-                "An anchor belongs to a different log, or to a segment that is not here. "
-                "The log may have been replaced."
+                f"An anchor belongs to a different log, or to a segment that is not here (log_id "
+                f"{anchor.log_id}). The log may have been replaced."
             )
     for names, kind in ((keys.mac, "MAC key"), (keys.public, "public key")):
         unused = len(names.keys() - keys.used - set(list(names)[:1]))
@@ -337,7 +338,15 @@ def _check_segment(
             )
     if head is not None and size > head.size:
         extra = size - head.size
-        if key is not None and not report.errors:
+        if keys.public and report.public_key:
+            # Their tags only prove that somebody with the MAC key made them. The holder of
+            # an old signed head could otherwise replace everything after it.
+            report.error(
+                f"{extra} entries are not covered by the signed head. If it is one, and a write "
+                "was just interrupted, the next write removes it.",
+                head.size,
+            )
+        elif key is not None and not report.errors:
             report.notes.append(f"{extra} authentic entries are newer than the head.")
         else:
             report.error(f"{extra} entries are not covered by the head.", head.size)

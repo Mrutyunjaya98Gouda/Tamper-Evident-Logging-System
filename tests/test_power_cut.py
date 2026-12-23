@@ -8,11 +8,13 @@ import random
 
 import pytest
 from conftest import KEY
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from tamperlog import TamperEvidentLog, verify_log
 from tamperlog.files import head_path, segment_path
 
 SECTOR = 512
+SIGN = Ed25519PrivateKey.from_private_bytes(b"s" * 32)
 
 
 def torn(data, start, seed):
@@ -29,21 +31,25 @@ def torn(data, start, seed):
     return bytes(result)
 
 
-def check(path, confirmed):
+def check(path, confirmed, signing_key=None):
     """All confirmed entries are there, before and after the next write."""
     result = verify_log(path, key=KEY)
     assert result.valid, result.errors
-    log = TamperEvidentLog.open(path, KEY)
+    log = TamperEvidentLog.open(path, KEY, signing_key)
     log.append("AFTER", "a")
     entries = [e.to_line() for e in log.entries()]
     assert entries[: len(confirmed)] == confirmed
-    result = verify_log(path, key=KEY)
+    result = verify_log(path, key=KEY, public_key=signing_key and signing_key.public_key())
     assert result.valid and not result.notes
     return log
 
 
+@pytest.mark.parametrize("signing_key", [None, SIGN])
 @pytest.mark.parametrize("size", [0, 700, 5_000])
-def test_during_an_append(log, path, size):
+def test_during_an_append(path, size, signing_key):
+    log = TamperEvidentLog.create(path, KEY, signing_key)
+    for n in range(5):
+        log.append("LOGIN", f"user-{n}")
     whole, head = path.read_bytes(), head_path(path).read_bytes()
     log.append("E", "a", "x" * size)
     line = path.read_bytes()[len(whole) :]
@@ -51,11 +57,15 @@ def test_during_an_append(log, path, size):
     for seed in range(200):
         path.write_bytes(whole + torn(line, len(whole), seed))
         head_path(path).write_bytes(head)
-        outcomes.add(len(check(path, whole.splitlines(keepends=True))))
-    assert outcomes == {6, 7}  # the entry was lost, or it was there as a whole
+        outcomes.add(len(check(path, whole.splitlines(keepends=True), signing_key)))
+    # The entry was lost, or it was there as a whole. Without a signature it never counts.
+    assert outcomes == ({6} if signing_key else {6, 7})
 
 
-def test_during_a_rotation(log, path):
+@pytest.mark.parametrize("signing_key", [None, SIGN])
+def test_during_a_rotation(path, signing_key):
+    log = TamperEvidentLog.create(path, KEY, signing_key)
+    log.append("LOGIN", "a")
     second = segment_path(path, 2)
     whole, head = path.read_bytes(), head_path(path).read_bytes()
     confirmed = whole.splitlines(keepends=True)
@@ -75,8 +85,8 @@ def test_during_a_rotation(log, path):
     for seed in range(150):
         # First the new segment is written. Its head comes after its entry was flushed.
         restore(b"", torn(new, 0, seed), with_head=False)
-        assert check(path, confirmed).segment == 1
+        assert check(path, confirmed, signing_key).segment == 1
         # Then the old segment is closed.
         restore(torn(closing, len(whole), seed), new, with_head=True)
-        segments.add(check(path, confirmed).segment)
-    assert segments == {1, 2}
+        segments.add(check(path, confirmed, signing_key).segment)
+    assert segments == ({1} if signing_key else {1, 2})

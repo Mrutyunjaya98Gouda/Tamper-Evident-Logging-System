@@ -1,5 +1,6 @@
 """Health, logs, backup and restore, and what a service meets when it runs for long."""
 
+import contextlib
 import json
 import logging
 import os
@@ -7,15 +8,19 @@ import shutil
 import subprocess
 import sys
 import threading
+from dataclasses import replace
 
+import pytest
 from conftest import KEY
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 
-from tamperlog import TamperEvidentLog, verify_log
+from tamperlog import IntegrityError, TamperEvidentLog, verify_log
 from tamperlog.backup import back_up
 from tamperlog.checking import Checking
 from tamperlog.cli import _secret, main
 from tamperlog.files import head_path, segment_path
+from tamperlog.keys import create_signing_key, load_public_key, load_signing_key
 from tamperlog.logs import JsonFormatter
 from tamperlog.server import MAX_BODY_BYTES, create_app
 
@@ -242,5 +247,47 @@ def test_a_damaged_head_does_not_reach_the_backup(log, path, tmp_path, capsys):
     assert main(["backup", str(path), str(path.parent)]) == 2
     head_path(path).write_bytes(b"{}")
     good = (copy / path.name).read_bytes()
-    assert main(["backup", str(path), str(copy)]) == 2
+    assert main(["backup", str(path), str(copy)]) == 1  # like any other sign of tampering
     assert (copy / path.name).read_bytes() == good and verify_log(copy / path.name, key=KEY).valid
+    (tmp_path / "empty").mkdir()
+    assert main(["backup", str(path), str(tmp_path / "empty")]) == 2
+    assert list((tmp_path / "empty").iterdir()) == []
+
+
+@pytest.mark.parametrize("change", ["tag", "signature", "older"])
+def test_a_changed_head_never_replaces_that_of_a_good_backup(path, tmp_path, change):
+    """The backup may be all that is left, and nobody can make its head again without keys."""
+    signing_key = Ed25519PrivateKey.generate()
+    keys = {"key": KEY, "public_key": signing_key.public_key()}
+    log = TamperEvidentLog.create(path, KEY, signing_key)
+    log.append("E", "a")
+    older = log.head
+    log.append("E", "b")
+    copy = tmp_path / "backup"
+    copy.mkdir()
+    assert back_up(path, copy).valid
+    bad = {
+        "tag": replace(log.head, mac="0" * 64),
+        "signature": replace(log.head, signature=""),
+        "older": older,
+    }[change]
+    head_path(path).write_bytes(bad.to_bytes())
+    with contextlib.suppress(IntegrityError):
+        back_up(path, copy)
+    assert verify_log(copy / path.name, **keys).valid
+
+
+def test_a_backup_can_check_the_log_with_a_public_key_first(path, tmp_path, capsys):
+    """Without a key, a forged addition cannot be told from a genuine one."""
+    create_signing_key(tmp_path / "s.pem", tmp_path / "s.pub")
+    log = TamperEvidentLog.create(path, KEY, load_signing_key(tmp_path / "s.pem"))
+    log.append("E", "a")
+    copy = tmp_path / "backup"
+    copy.mkdir()
+    command = ["backup", str(path), str(copy), "--public-key", str(tmp_path / "s.pub")]
+    assert main(command) == 0
+    log.append("E", "b")
+    head_path(path).write_bytes(replace(log.head, signature="").to_bytes())
+    assert main(command) == 1
+    assert "signature" in capsys.readouterr().err
+    assert verify_log(copy / path.name, public_key=load_public_key(tmp_path / "s.pub")).valid

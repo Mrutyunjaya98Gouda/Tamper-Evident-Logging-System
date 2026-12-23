@@ -4,7 +4,7 @@ An append-only audit log for Python. If anyone without the key changes, removes,
 
 [![CI](https://github.com/Mrutyunjaya98Gouda/Tamper-Evident-Logging-System/actions/workflows/ci.yml/badge.svg)](https://github.com/Mrutyunjaya98Gouda/Tamper-Evident-Logging-System/actions/workflows/ci.yml)
 
-**State: beta.** Nine of twelve [readiness gates](docs/READINESS.md) are passed. Supply chain and release need the first release. CI needs a run on `main` in which every job is green. There has been no independent security review.
+**State: beta.** Ten of twelve [readiness gates](docs/READINESS.md) are passed. Supply chain and release need the first release. There has been no independent security review.
 
 The core has no dependencies. It needs Python 3.11 or later, and is tested on Linux and on Macs with Intel. Macs with Apple silicon are [not proven yet](docs/READINESS.md#not-tested).
 
@@ -69,7 +69,7 @@ tamperlog verify logs/audit.log --key ~/.tamperlog/mac.key --anchor anchors.json
 - **It does not hide entries.** The log is plain JSON.
 - **It does not prove when something happened.** Timestamps come from the machine's clock.
 
-The [threat model](docs/THREAT_MODEL.md) names each attacker, what they can do, and the test for it.
+The [threat model](docs/THREAT_MODEL.md) names each attacker, what they can do, and the test for it. [Compared with other tools](docs/COMPARISON.md) says when to use something else.
 
 ## Rotation
 
@@ -123,6 +123,7 @@ flowchart LR
 - A signed **head** records the number of entries and the root of an [RFC 9162](https://www.rfc-editor.org/rfc/rfc9162#section-2.1) Merkle tree. It is replaced after every entry.
 - The head can also carry an Ed25519 signature. An auditor can then verify the whole log with the public key, and cannot write to it.
 - `append` returns only when both the entry and the head are on disk. An interrupted write is repaired on the next start.
+- In a signed log, nothing counts that the signature does not cover, even with a valid HMAC tag.
 - A file lock lets several processes on one machine write to the same log. Do not use it on a network drive.
 - Entries are compared with their hash when they are read. A running process never returns an entry that was changed on disk.
 
@@ -163,7 +164,7 @@ Measured on a cloud machine with 4 CPUs (Xeon at 2.8 GHz, ext4, Python 3.13) wit
 | Open a segment of 100,000 entries | 5 s |
 | Make a proof in it | 0.13 s |
 
-An entry like the ones in the benchmark needs about 420 bytes on the disk and 330 bytes of memory while its segment is the current one. Opening a log reads only the current segment, so [rotation](#rotation) limits memory and start time.
+An entry like the ones in the benchmark needs about 420 bytes on the disk and about 300 to 440 bytes of memory while its segment is the current one. Opening a log reads only the current segment, so [rotation](#rotation) limits memory and start time.
 
 ## Development
 
