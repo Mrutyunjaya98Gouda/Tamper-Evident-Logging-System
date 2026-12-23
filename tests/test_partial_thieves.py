@@ -12,9 +12,12 @@ from dataclasses import replace
 import pytest
 from conftest import KEY
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 
-from tamperlog import IntegrityError, TamperEvidentLog, merkle, verify_log
+from tamperlog import IntegrityError, KeyChangedError, TamperEvidentLog, merkle, verify_log
 from tamperlog.files import head_path, segment_path
+from tamperlog.keys import public_key_hex
 from tamperlog.records import Closing, Entry, Head, genesis_hash, mac_key_id
 
 KEY2 = b"2" * 32
@@ -47,6 +50,29 @@ def write(path, entries):
 
 def parse(path):
     return [Entry.from_line(line) for line in path.read_bytes().splitlines(keepends=True)]
+
+
+def rebuild_second(path, first, old_id, new_id, named_key):
+    """Make segment 2 again with its own keys, so that it follows these entries."""
+    leaves = [merkle.leaf_hash(bytes.fromhex(e.entry_hash)) for e in first]
+    link = {
+        "log_id": old_id,
+        "size": len(first),
+        "root": merkle.root(leaves).hex(),
+        "last_hash": first[-1].entry_hash if first else genesis_hash(old_id),
+        "mac_key": mac_key_id(named_key),
+        "public_key": public_key_hex(PUBLIC),
+    }
+    opening = {"segment": 2, "previous": link}
+    entries = forge([], KEY2, new_id, ("tamperlog.open", "tamperlog", opening), ("E", "new", {}))
+    second = segment_path(path, 2)
+    write(second, entries)
+    leaves = [merkle.leaf_hash(bytes.fromhex(e.entry_hash)) for e in entries]
+    new = Head(new_id, len(entries), merkle.root(leaves).hex(), entries[-1].entry_hash, 1)
+    signature = SIGN2.sign(new.signed_bytes()).hex()
+    head_path(second).write_bytes(
+        replace(new, mac=new.compute_mac(KEY2), signature=signature).to_bytes()
+    )
 
 
 @pytest.fixture
@@ -107,9 +133,8 @@ def test_the_newest_keys_cannot_shorten_a_segment_with_an_old_signed_head(path, 
     log.append("E", "new")
 
     # From here on, only KEY2 and SIGN2 are used.
-    second = segment_path(path, 2)
     new_id = log.head.log_id
-    closing = Closing(new_id, mac_key_id(KEY2), PUBLIC2.public_bytes_raw().hex())
+    closing = Closing(new_id, mac_key_id(KEY2), public_key_hex(PUBLIC2))
     first = forge(
         parse(path)[:kept],
         KEY2,
@@ -121,26 +146,7 @@ def test_the_newest_keys_cannot_shorten_a_segment_with_an_old_signed_head(path, 
     head = old[kept]
     head_path(path).write_bytes(replace(head, mac=head.compute_mac(KEY2)).to_bytes())
 
-    link = {
-        "log_id": head.log_id,
-        "size": len(first),
-        "root": merkle.root([merkle.leaf_hash(bytes.fromhex(e.entry_hash)) for e in first]).hex(),
-        "last_hash": first[-1].entry_hash,
-        "mac_key": mac_key_id(KEY2),
-        "public_key": PUBLIC.public_bytes_raw().hex(),
-    }
-    entries = forge(
-        [],
-        KEY2,
-        new_id,
-        ("tamperlog.open", "tamperlog", {"segment": 2, "previous": link}),
-        ("E", "new", {}),
-    )
-    write(second, entries)
-    root = merkle.root([merkle.leaf_hash(bytes.fromhex(e.entry_hash)) for e in entries]).hex()
-    new = Head(new_id, len(entries), root, entries[-1].entry_hash, 1)
-    new = replace(new, mac=new.compute_mac(KEY2), signature=SIGN2.sign(new.signed_bytes()).hex())
-    head_path(second).write_bytes(new.to_bytes())
+    rebuild_second(path, first, head.log_id, new_id, KEY2)
 
     public = {"public_key": PUBLIC2, "old_public_keys": [PUBLIC]}
     assert not verify_log(path, **public).valid
@@ -178,3 +184,101 @@ def test_a_signed_log_after_a_failed_head(signed, path, monkeypatch):
     assert [e.actor for e in other.entries()][:2] == ["a", "b"]
     assert signed.verify().valid
     assert verify_log(path, key=KEY, public_key=PUBLIC).notes == []
+
+
+# ---- Any combination of what a thief can do ----
+
+
+STEPS = st.lists(
+    st.tuples(st.sampled_from(["head", "seal", "cut", "forge", "tag", "junk"]), st.integers(0, 9)),
+    min_size=1,
+    max_size=5,
+)
+
+
+def attack(file, steps, key, history, log_id):
+    """Change one segment with a MAC key and with every state that it ever had."""
+    entries, head, tail = parse(file), Head.from_bytes(head_path(file).read_bytes()), b""
+    for kind, n in steps:
+        if kind == "head":  # put back any earlier head
+            head = history[n % len(history)]
+        elif kind == "seal":  # a head for what is there, without a valid signature
+            leaves = [merkle.leaf_hash(bytes.fromhex(e.entry_hash)) for e in entries]
+            last = entries[-1].entry_hash if entries else genesis_hash(log_id)
+            head = replace(head, size=len(entries), root=merkle.root(leaves).hex(), last_hash=last)
+        elif kind == "cut":
+            entries = entries[:n]
+        elif kind == "forge":
+            entries = forge(entries, key, log_id, *[("E", "forged", {})] * (n % 3 + 1))
+        elif kind == "tag":
+            entries = forge(entries, key, log_id)
+            head = replace(head, mac=head.compute_mac(key))
+        else:
+            tail = b'{"actor":"' + b"x" * n + b"\n" * (n % 2)
+    file.write_bytes(b"".join(e.to_line() for e in entries) + tail)
+    head_path(file).write_bytes(head.to_bytes())
+    return entries
+
+
+def hashes(file):
+    return [json.loads(x)["entry_hash"] for x in file.read_bytes().splitlines() if x[-1:] == b"}"]
+
+
+SETTINGS = {"deadline": None, "suppress_health_check": [HealthCheck.function_scoped_fixture]}
+
+
+@settings(max_examples=300, **SETTINGS)
+@given(steps=STEPS)
+def test_the_mac_key_only_leads_back_to_earlier_states(tmp_path_factory, steps):
+    path = tmp_path_factory.mktemp("thief") / "audit.log"
+    log = TamperEvidentLog.create(path, KEY, SIGN)
+    history = [log.head]
+    for n in range(4):
+        log.append("E", f"genuine-{n}")
+        history.append(log.head)
+    genuine = hashes(path)
+    attack(path, steps, KEY, history, log.head.log_id)
+    public, both = {"public_key": PUBLIC}, {"public_key": PUBLIC, "key": KEY}
+    for keys in (public, both):
+        if verify_log(path, **keys).valid:
+            found = hashes(path)
+            assert found == genuine[: len(found)], steps
+    # A program that starts now must not make anything else valid either.
+    try:
+        TamperEvidentLog.open(path, KEY, SIGN).append("E", "goes on")
+    except (IntegrityError, KeyChangedError):
+        return
+    if verify_log(path, **both).valid:
+        found = hashes(path)[:-1]
+        assert found == genuine[: len(found)], steps
+
+
+@settings(max_examples=300, **SETTINGS)
+@given(steps=STEPS, data=st.data())
+def test_the_newest_keys_never_change_an_older_segment(tmp_path_factory, steps, data):
+    """The thief also makes everything after it again, so only the old keys can tell."""
+    path = tmp_path_factory.mktemp("thief") / "audit.log"
+    log = TamperEvidentLog.create(path, KEY, SIGN)
+    history = [log.head]
+    for n in range(3):
+        log.append("E", f"genuine-{n}")
+        history.append(log.head)
+    log.rotate(KEY2, SIGN2)
+    history.append(log.head_of(1))
+    genuine, old_id, new_id = hashes(path), history[0].log_id, log.head.log_id
+    entries = attack(path, steps, KEY2, history, old_id)
+    if data.draw(st.booleans()):
+        closing = Closing(new_id, mac_key_id(KEY2), public_key_hex(PUBLIC2)).metadata()
+        entries = forge(entries, KEY2, old_id, ("tamperlog.close", "tamperlog", closing))
+        write(path, entries)
+    if data.draw(st.booleans()):
+        rebuild_second(path, entries, old_id, new_id, data.draw(st.sampled_from([KEY, KEY2])))
+    public = {"public_key": PUBLIC2, "old_public_keys": [PUBLIC]}
+    for keys in (
+        public,
+        {**public, "key": KEY2},
+        {**public, "key": KEY2, "old_keys": [KEY]},
+        {"key": KEY2, "old_keys": [KEY]},
+    ):
+        if verify_log(path, **keys).valid:
+            assert hashes(path) == genuine, (steps, list(keys))

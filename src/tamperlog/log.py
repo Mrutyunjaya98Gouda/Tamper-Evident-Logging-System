@@ -3,6 +3,7 @@
 import fcntl
 import hmac
 import json
+import logging
 import mmap
 import os
 import secrets
@@ -11,7 +12,7 @@ import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,7 @@ from .records import (
 from .verify import VerificationResult, is_unfinished_segment, take_snapshot, verify_log
 
 CACHED_SEGMENTS = 2  # finished segments that stay in memory after somebody read them
+_logger = logging.getLogger("tamperlog.log")
 
 
 class IntegrityError(Exception):
@@ -87,11 +89,15 @@ class _Segment:
         if isinstance(link, Closing):
             self.closing = link
 
-    def read_on(self, confirmed: int, key: bytes | None) -> int:
+    def read_on(self, confirmed: int, key: bytes | None, *, signed: bool = False) -> int:
         """Check what was added to the file and return the size of the file.
 
         ``confirmed`` entries must be there. Everything behind ``self.end`` is an
         interrupted write. Without a key, the caller must compare the root.
+
+        In a ``signed`` log, a whole entry behind the confirmed ones is an interrupted
+        write too. Its tag only proves that somebody with the MAC key wrote it, and
+        signing it here would turn a forged entry into a genuine one.
         """
         with open(self.path, "rb") as f:
             size = os.fstat(f.fileno()).st_size
@@ -104,6 +110,17 @@ class _Segment:
                     if len(line) > MAX_LINE_BYTES:
                         raise IntegrityError(f"Entry {seq} is too long.")
                     break  # an interrupted write: the next append overwrites it
+                if signed and seq >= confirmed:
+                    if f.tell() != size:
+                        raise IntegrityError(
+                            f"Several entries from {seq} on are not covered by the signed head. "
+                            "A crash leaves one at most."
+                        )
+                    _logger.warning(
+                        "removed an entry that is not covered by the signed head",
+                        extra={"segment": self.number, "seq": seq},
+                    )
+                    break
                 try:
                     entry = Entry.from_line(line)
                 except FormatError as e:
@@ -334,9 +351,11 @@ class TamperEvidentLog:
             new.head = _head_of(new, key, signing_key)
             _write_head(new.path, new.head)
             self._add(old, closing)
-        except BaseException:
-            if old.closing is None:
-                _remove_segment(new.path)
+        except Exception:
+            # Look at the disk to finish or undo it. If that fails as well, or after an
+            # interruption, the next writer does it.
+            with suppress(Exception):
+                self._catch_up()
             raise
         self._use_keys(key, signing_key)
         self._active = new
@@ -344,9 +363,12 @@ class TamperEvidentLog:
     def _add(self, segment: _Segment, entry: Entry) -> None:
         line = entry.to_line()
         segment.write_line(line)
-        # Memory changes only after the disk did.
+        head = _head_of(segment, self._key, self._signing_key, entry)
+        _write_head(segment.path, head)
+        # Memory changes only after the disk did. If the head failed, the next call reads
+        # again what the disk has.
         segment.remember(entry, len(line))
-        self._save_head(segment)
+        segment.head = head
 
     def _save_head(self, segment: _Segment) -> None:
         head = _head_of(segment, self._key, self._signing_key)
@@ -428,7 +450,7 @@ class TamperEvidentLog:
         head = self._read_head(segment.number, segment.head)
         if head.log_id != segment.log_id:
             raise IntegrityError("The log was replaced by another one.")
-        size = segment.read_on(head.size, self._key)
+        size = segment.read_on(head.size, self._key, signed=self._public_key is not None)
         if size > segment.end:
             fd = os.open(segment.path, os.O_WRONLY)
             try:
@@ -441,7 +463,8 @@ class TamperEvidentLog:
                 raise IntegrityError("The entries do not match the head.")
             segment.head = head
         else:
-            # A crash between writing an entry and its head. The entry is authentic.
+            # A crash between writing an entry and its head, in a log without signatures. The
+            # entry is authentic. Or somebody put back an older head while this process runs.
             self._save_head(segment)
 
     def _next_segment(self, old: _Segment) -> _Segment:
@@ -480,6 +503,12 @@ class TamperEvidentLog:
             raise IntegrityError(
                 f"Segment {number} has entries, but segment {number - 1} was never finished."
             )
+        # That the old segment has no closing entry must reach the disk before the removal.
+        fd = os.open(segment_path(self.path, number - 1), os.O_WRONLY)
+        try:
+            flush(fd)
+        finally:
+            os.close(fd)
         _remove_segment(path)
 
     # ---- Reading ----
@@ -738,14 +767,15 @@ def _new_entry(
     return replace(entry, entry_hash=entry.compute_hash(), mac=entry.compute_mac(key))
 
 
-def _head_of(segment: _Segment, key: bytes, signing_key) -> Head:
-    head = Head(
-        segment.log_id,
-        segment.tree.size,
-        segment.tree.root().hex(),
-        segment.last_hash,
-        time.time_ns(),
-    )
+def _head_of(segment: _Segment, key: bytes, signing_key, entry: Entry | None = None) -> Head:
+    """The head of what is known about a segment, with one more ``entry`` if given."""
+    if entry is None:
+        size, root, last_hash = segment.tree.size, segment.tree.root(), segment.last_hash
+    else:
+        leaf = merkle.leaf_hash(bytes.fromhex(entry.entry_hash))
+        size, root = segment.tree.size + 1, segment.tree.root_with(leaf)
+        last_hash = entry.entry_hash
+    head = Head(segment.log_id, size, root.hex(), last_hash, time.time_ns())
     signature = signing_key.sign(head.signed_bytes()).hex() if signing_key is not None else ""
     return replace(head, mac=head.compute_mac(key), signature=signature)
 

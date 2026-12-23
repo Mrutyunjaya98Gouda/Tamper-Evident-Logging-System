@@ -247,7 +247,7 @@ def test_a_damaged_head_does_not_reach_the_backup(log, path, tmp_path, capsys):
     assert main(["backup", str(path), str(path.parent)]) == 2
     head_path(path).write_bytes(b"{}")
     good = (copy / path.name).read_bytes()
-    assert main(["backup", str(path), str(copy)]) == 2
+    assert main(["backup", str(path), str(copy)]) == 1  # like any other sign of tampering
     assert (copy / path.name).read_bytes() == good and verify_log(copy / path.name, key=KEY).valid
 
 
