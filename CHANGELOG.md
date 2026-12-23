@@ -18,6 +18,7 @@ The project is now an installable package, `tamperlog`. The file format and the 
 
 ### Added
 - Signed heads, anchors, consistency proofs, optional Ed25519 signatures, and a command line tool.
+- A witness on another machine, and anchoring by command or in the background of the server.
 - Rotation: `tamperlog rotate` finishes a file and continues in a new one, with new keys if you want. `--segment-mb` does it by size.
 - Test vectors for the file format in `docs/vectors`.
 

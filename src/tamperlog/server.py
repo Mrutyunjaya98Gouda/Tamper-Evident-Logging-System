@@ -5,15 +5,20 @@ cannot read the log. There is no way to change or delete an entry.
 """
 
 import hmac
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from .anchor import Anchoring
 from .log import IntegrityError, KeyChangedError, TamperEvidentLog
+from .web import BodyLimit, requires
 
-MIN_TOKEN_LENGTH = 32
+# An entry can have 1 MB on disk. Escapes there make it larger than here, never smaller.
+MAX_BODY_BYTES = 1024 * 1024
 
 
 class NewEntry(BaseModel):
@@ -23,21 +28,27 @@ class NewEntry(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-def create_app(log: TamperEvidentLog, *, write_token: str, read_token: str) -> FastAPI:
-    if len(write_token) < MIN_TOKEN_LENGTH or len(read_token) < MIN_TOKEN_LENGTH:
-        raise ValueError(f"The write and read tokens need at least {MIN_TOKEN_LENGTH} characters.")
+def create_app(
+    log: TamperEvidentLog,
+    *,
+    write_token: str,
+    read_token: str,
+    anchoring: Anchoring | None = None,
+) -> FastAPI:
+    writer, reader = requires(write_token), requires(read_token)
     if hmac.compare_digest(write_token.encode(), read_token.encode()):
         raise ValueError("The write and read tokens must be different.")
 
-    def requires(token: str):
-        def check(authorization: Annotated[str | None, Header()] = None) -> None:
-            if not hmac.compare_digest((authorization or "").encode(), f"Bearer {token}".encode()):
-                raise HTTPException(401, "Missing or wrong token.", {"WWW-Authenticate": "Bearer"})
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        if anchoring:
+            anchoring.start()
+        yield
+        if anchoring:
+            anchoring.stop()
 
-        return [Depends(check)]
-
-    writer, reader = requires(write_token), requires(read_token)
-    app = FastAPI(title="Tamper-evident log", version="2.0.0")
+    app = FastAPI(title="Tamper-evident log", version="2.0.0", lifespan=lifespan)
+    app.add_middleware(BodyLimit, limit=MAX_BODY_BYTES)
 
     @app.exception_handler(IntegrityError)
     def integrity_error(_request, _error) -> JSONResponse:

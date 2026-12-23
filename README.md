@@ -48,11 +48,14 @@ If the log was created with `--sign`, pass the signing key to `open` as well. Ot
 | Remove, exchange or shorten files of a [rotated](#rotation) log | MAC key or public key |
 | Rewrite old files with stolen current keys | The old MAC keys or old public keys |
 
-**An anchor is a head that you stored somewhere else.** Without one, nothing on the same disk can prove that the files were not rolled back together. Save one regularly to a place that the log's machine cannot change:
+**An anchor is a head that you stored somewhere else.** Without one, nothing on the same disk can prove that the files were not rolled back together. There are two ways to store them, and both need a machine that the log's machine cannot change:
+
+- [A witness](#a-witness) does it by itself, and refuses a log that was rolled back.
+- Without a witness, copy the head regularly, for example with `cron`:
 
 ```bash
-tamperlog head logs/audit.log | ssh backup 'cat > anchors/$(date +%s).json'
-tamperlog verify logs/audit.log --key ~/.tamperlog/mac.key --anchor anchors/1766430000.json
+tamperlog head logs/audit.log | ssh backup 'cat >> anchors.jsonl'
+tamperlog verify logs/audit.log --key ~/.tamperlog/mac.key --anchor anchors.jsonl
 ```
 
 ### What it does not do
@@ -77,6 +80,28 @@ tamperlog verify logs/audit.log --key ~/.tamperlog-2/mac.key --old-key ~/.tamper
 - **Change the keys to protect the past.** Move the old `mac.key` to the machine that verifies, and delete the old `signing.pem`. Whoever takes over the log's machine later cannot rewrite the older files without being noticed by somebody who has the old `mac.key` or the old `signing.pub.pem`.
 - `verify` checks all files as one log. If you moved the oldest ones to an archive, name the first one that should be there: `--first-segment 3`.
 - Restart programs that write to the log after a change of keys. Until then, they refuse to write.
+
+## A witness
+
+A witness is a small service on a second machine. It keeps the heads of a log, and accepts a new one only with a Merkle proof that the log grew since the last one. It never sees your entries. Install it there with `pip install '.[server]'`, and give both machines the same `TAMPERLOG_WITNESS_TOKEN`.
+
+```bash
+# on the second machine, behind a reverse proxy with TLS
+mkdir -p heads
+tamperlog witness heads --name audit
+
+# on the machine with the log: once, or in the background of the server
+tamperlog anchor logs/audit.log --key ~/.tamperlog/mac.key --signing-key ~/.tamperlog/signing.pem \
+    --witness https://witness.example --name audit
+tamperlog serve logs/audit.log --key ~/.tamperlog/mac.key --signing-key ~/.tamperlog/signing.pem \
+    --witness https://witness.example --name audit --anchor-seconds 60
+```
+
+If the log was rolled back, replaced or rewritten, `tamperlog anchor` ends with status 1, and the server reports it in its log. `heads/audit.jsonl` on the second machine is a file for `tamperlog verify --anchor`. It also has the time at which the witness got each head, by its own clock.
+
+- Entries after the last anchor are not protected. That is at most `--anchor-seconds`, if the witness can be reached. The log goes on without it.
+- The first head is taken on trust, so start the witness together with the log.
+- Whoever steals the token can send false heads. The real log is then refused, which you notice. False heads never make a changed log valid, because `verify` also checks them with your key.
 
 ## How it works
 

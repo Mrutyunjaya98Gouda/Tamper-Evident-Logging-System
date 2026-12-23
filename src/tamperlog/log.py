@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import merkle
-from .files import MAX_LINE_BYTES, head_path, segment_numbers, segment_path
+from .files import MAX_LINE_BYTES, flush, flush_directory, head_path, segment_numbers, segment_path
 from .keys import public_key_hex, signature_is_valid
 from .records import (
     CLOSE_EVENT,
@@ -46,25 +46,6 @@ class IntegrityError(Exception):
 
 class KeyChangedError(Exception):
     """The keys are not the ones that the log uses now."""
-
-
-def _flush(fd: int) -> None:
-    """Wait until the data is on the disk itself."""
-    if hasattr(fcntl, "F_FULLFSYNC"):  # On macOS, fsync stops at the drive's cache.
-        try:
-            fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
-            return
-        except OSError:
-            pass  # not every file system supports it
-    os.fsync(fd)
-
-
-def _flush_directory(path: Path) -> None:
-    fd = os.open(path, os.O_RDONLY)
-    try:
-        _flush(fd)
-    finally:
-        os.close(fd)
 
 
 class _Segment:
@@ -153,7 +134,7 @@ class _Segment:
             try:
                 if os.pwrite(fd, line, self.end) != len(line):
                     raise OSError("The disk accepted only part of the entry.")
-                _flush(fd)
+                flush(fd)
             except OSError:
                 os.ftruncate(fd, self.end)
                 raise
@@ -445,7 +426,7 @@ class TamperEvidentLog:
             fd = os.open(segment.path, os.O_WRONLY)
             try:
                 os.ftruncate(fd, segment.end)
-                _flush(fd)
+                flush(fd)
             finally:
                 os.close(fd)
         if segment.tree.size == head.size:
@@ -510,9 +491,18 @@ class TamperEvidentLog:
         return self._active.number
 
     @property
+    def oldest_segment(self) -> int:
+        """The number of the oldest segment that was not moved away."""
+        return self._present_segments().start
+
+    @property
     def head(self) -> Head:
         """The current head. Store copies elsewhere and pass them to :meth:`verify`."""
         return self._active.head
+
+    def head_of(self, segment: int) -> Head:
+        """The current head of one segment."""
+        return self._get_segment(segment).head
 
     def refresh(self) -> None:
         """Pick up entries from other processes."""
@@ -615,6 +605,16 @@ class TamperEvidentLog:
         if not isinstance(opening, Opening) or opening.segment != number:
             raise IntegrityError(f"Segment {number} was changed on disk.")
         return opening
+
+    def segment_with(self, log_id: str) -> int | None:
+        """The number of the segment with this ``log_id``, if it is here."""
+        active = self._active
+        if log_id == active.log_id:
+            return active.number
+        for number in range(active.number - 1, self._present_segments().start - 1, -1):
+            if self._link_to(number).log_id == log_id:
+                return number
+        return None
 
     def _present_segments(self) -> range:
         """Numbers from the oldest segment that was not moved away to the current one."""
@@ -744,7 +744,7 @@ def _create_file(path: Path) -> None:
 def _remove_segment(path: Path) -> None:
     head_path(path).unlink(missing_ok=True)
     path.unlink(missing_ok=True)
-    _flush_directory(path.parent)
+    flush_directory(path.parent)
 
 
 def _contains(path: Path, text: str) -> bool:
@@ -763,12 +763,12 @@ def _write_head(path: Path, head: Head) -> None:
         with os.fdopen(fd, "wb") as f:
             f.write(head.to_bytes())
             f.flush()
-            _flush(f.fileno())
+            flush(f.fileno())
         os.replace(temporary, path)
     except BaseException:
         os.unlink(temporary)
         raise
-    _flush_directory(path.parent)
+    flush_directory(path.parent)
 
 
 def verify_inclusion(entry: Entry, proof: dict[str, Any], head: Head) -> bool:
