@@ -6,7 +6,7 @@ An append-only audit log for Python. If anyone without the key changes, removes,
 
 **State: beta.** Ten of twelve [readiness gates](docs/READINESS.md) are passed. The two open ones, supply chain and release, need the first release. There has been no independent security review.
 
-The core has no dependencies. It runs on Linux and Intel Macs with Python 3.11 or later. It has not been tested on Apple silicon.
+The core has no dependencies. It runs on Linux and macOS with Python 3.11 or later. CI tests Linux, and Macs with Apple silicon and with Intel.
 
 ## Try it
 

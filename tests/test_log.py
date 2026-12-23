@@ -218,3 +218,8 @@ def test_on_macos_the_cache_of_the_drive_is_flushed_too(path, monkeypatch):
     supported = False
     log.append("E", "b")
     assert fsyncs and log.verify().valid
+    # Linux does not have this command at all.
+    monkeypatch.delattr(fcntl, "F_FULLFSYNC")
+    calls.clear()
+    log.append("E", "c")
+    assert not calls and log.verify().valid
