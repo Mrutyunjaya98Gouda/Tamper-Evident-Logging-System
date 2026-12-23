@@ -53,6 +53,9 @@ def client(log):
 
 def call(client, method, path, token=None, **kwargs):
     headers = {"Authorization": f"Bearer {token}"} if token else {}
+    if "content" in kwargs:
+        # Otherwise the server does not read it as JSON and refuses it for that.
+        headers["Content-Type"] = "application/json"
     return client.request(method, path, headers=headers, **kwargs)
 
 
@@ -123,8 +126,18 @@ def test_a_writer_cannot_make_the_log_unreadable(client):
     deep = '{"a":' * 300 + "1" + "}" * 300
     for metadata in ('{"x": "\\ud800"}', deep):
         body = f'{{"event_type": "E", "actor": "a", "metadata": {metadata}}}'
-        assert call(client, "POST", "/entries", WRITE, content=body).status_code == 422
+        reply = call(client, "POST", "/entries", WRITE, content=body)
+        assert reply.status_code == 422 and ("nested" in reply.text or "Unicode" in reply.text)
     assert len(call(client, "GET", "/entries", READ).json()) == 5
+
+
+def test_broken_unicode_outside_of_the_metadata_is_refused(client):
+    for body in (
+        '{"event_type": "E", "actor": "\\ud800"}',
+        '{"event_type": "E", "actor": {"\\ud800": 1}}',
+    ):
+        reply = call(client, "POST", "/entries", WRITE, content=body)
+        assert reply.status_code == 422 and "actor" in reply.text
 
 
 def test_changed_entries_are_not_served(client, path):

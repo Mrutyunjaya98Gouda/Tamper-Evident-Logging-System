@@ -3,7 +3,9 @@
 import hmac
 from typing import Annotated, Any
 
-from fastapi import Depends, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 
 MIN_TOKEN_LENGTH = 32
 
@@ -18,6 +20,15 @@ def requires(token: str) -> list[Any]:
             raise HTTPException(401, "Missing or wrong token.", {"WWW-Authenticate": "Bearer"})
 
     return [Depends(check)]
+
+
+def refuse_invalid_requests(app: FastAPI) -> None:
+    """Say what is wrong without the input, which may be text that JSON cannot hold."""
+
+    @app.exception_handler(RequestValidationError)
+    def refuse(_request: Any, error: RequestValidationError) -> JSONResponse:
+        problems = [{name: e[name] for name in ("type", "loc", "msg")} for e in error.errors()]
+        return JSONResponse({"detail": problems}, 422)
 
 
 class BodyLimit:

@@ -174,6 +174,8 @@ def test_wrong_proofs_are_refused(log, client, running):
     for head in ({}, {**good["head"], "size": -1}, {**good["head"], "extra": 1}):
         reply = api.post("/logs/audit/heads", json={"head": head}, headers=auth)
         assert reply.status_code == 422
+    reply = api.post("/logs/audit/heads", content='{"head": "\\ud800"}', headers=auth)
+    assert reply.status_code == 422
     assert len(running.heads) == 1
 
 

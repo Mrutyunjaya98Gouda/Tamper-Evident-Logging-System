@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from .background import Background
 from .log import IntegrityError, KeyChangedError, TamperEvidentLog
-from .web import BodyLimit, requires
+from .web import BodyLimit, refuse_invalid_requests, requires
 
 # An entry can have 1 MB on disk. Escapes there make it larger than here, never smaller.
 MAX_BODY_BYTES = 1024 * 1024
@@ -55,6 +55,7 @@ def create_app(
 
     app = FastAPI(title="Tamper-evident log", version="2.0.0", lifespan=lifespan)
     app.add_middleware(BodyLimit, limit=MAX_BODY_BYTES)
+    refuse_invalid_requests(app)
 
     @app.exception_handler(IntegrityError)
     def integrity_error(_request, error) -> JSONResponse:
