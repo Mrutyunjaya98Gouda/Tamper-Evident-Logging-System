@@ -1,6 +1,6 @@
 # Readiness
 
-State: **beta**. Two gates are open, and both need the first release. There has been no independent security review.
+State: **beta**. Three gates are open. Two of them need the first release. There has been no independent security review.
 
 CI is [this workflow](../.github/workflows/ci.yml). Its newest runs are [here](https://github.com/Mrutyunjaya98Gouda/Tamper-Evident-Logging-System/actions/workflows/ci.yml?query=branch%3Amain).
 
@@ -12,7 +12,7 @@ CI is [this workflow](../.github/workflows/ci.yml). Its newest runs are [here](h
 | 4. Tests | Passed | Unit, integration, failure and attack tests. The build fails if less than 85 % of the branches of a critical module are covered (`tests/scripts/branches.py`). The parser, the verifier and the witness are fuzzed, guided by coverage, in every run and for 30 minutes each week |
 | 5. Failure | Passed | Killed: `test_killed_writers_never_break_the_log`, and under systemd in the job `service`. Full disk: a real file system (`tests/scripts/full_disk.sh`). Lost network: `test_anchoring_in_the_background`. Corrupt input: fuzzing and `test_any_changed_byte_is_noticed`. Power cut: simulated by sectors (`test_power_cut.py`). **No real power was cut** |
 | 6. Build | Passed | Dependencies are locked with hashes in `requirements/`. `./check.sh` builds and tests |
-| 7. CI | Passed | Linux with Python 3.11 and 3.13, and macOS with 3.13, on Apple silicon and on Intel. Other platforms are not named in the README |
+| 7. CI | **Open** | Passed on `main`: Linux with Python 3.11 and 3.13, and macOS with 3.13 on Intel. Open: macOS on Apple silicon. It passed in [pull request 5](https://github.com/Mrutyunjaya98Gouda/Tamper-Evident-Logging-System/pull/5) with the same files, but on `main` GitHub had no free machine and cancelled the job twice before it started. This gate passes with the first run on `main` in which every job is green |
 | 8. Supply chain | **Open** | Done: `pip-audit` without a finding, actions pinned to commits, CodeQL, Dependabot, a wheel that builds twice to the same bytes. Open: SBOM, checksums and provenance. The [release workflow](../.github/workflows/release.yml) makes them, but it has not run yet |
 | 9. Operation | Passed | JSON messages, `GET /health`, tested backup and restore (`test_operations.py`), upgrade and rollback with an older version (`tests/scripts/upgrade.sh`) |
 | 10. Performance | Passed | `benchmarks/bench.py` and `benchmarks/load.py`. The numbers and the machine are in the [README](../README.md#speed) |
