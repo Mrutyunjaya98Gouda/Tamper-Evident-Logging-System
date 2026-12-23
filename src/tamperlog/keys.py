@@ -79,6 +79,11 @@ def load_public_key(path: str | os.PathLike[str]):
     return key
 
 
+def public_key_hex(public_key) -> str:
+    """The 32 bytes of an Ed25519 public key in hexadecimal, or nothing for None."""
+    return "" if public_key is None else public_key.public_bytes_raw().hex()
+
+
 def signature_is_valid(public_key, signature_hex: str, data: bytes) -> bool:
     from cryptography.exceptions import InvalidSignature
 

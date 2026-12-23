@@ -98,6 +98,61 @@ def test_the_published_vectors(tmp_path, monkeypatch):
     assert verify_log(VECTORS / "example.jsonl", key=key, public_key=private.public_key()).valid
 
 
+def check_chain_by_the_document(folder, name, mac_keys, public_keys):
+    """The section "Segments", from the first segment to the last."""
+
+    def key_name(key):
+        return hmac.new(key, b"tamperlog-key-id\x00", hashlib.sha256).hexdigest()
+
+    names = [name] + [f"{name}.{n:06d}" for n in range(2, len(mac_keys) + 1)]
+    previous = closing = None
+    for number, (file, key, public) in enumerate(zip(names, mac_keys, public_keys, strict=True), 1):
+        data, head_bytes = (folder / file).read_bytes(), (folder / f"{file}.head").read_bytes()
+        check_by_the_document(data, head_bytes, key, public)
+        head = json.loads(head_bytes)
+        entries = [json.loads(line) for line in data.splitlines()]
+        me = {"mac_key": key_name(key), "public_key": public.public_bytes_raw().hex()}
+        if number > 1:
+            assert entries[0]["event_type"] == "tamperlog.open"
+            assert entries[0]["metadata"] == {"segment": number, "previous": previous}
+            assert closing == {"next_log_id": head["log_id"], **{f"next_{k}": me[k] for k in me}}
+        last = number == len(names)
+        assert (entries[-1]["event_type"] == "tamperlog.close") is not last
+        assert all(not e["event_type"].startswith("tamperlog.") for e in entries[1:-1])
+        closing = entries[-1]["metadata"]
+        previous = {k: head[k] for k in ("log_id", "size", "root", "last_hash")} | me
+
+
+def test_the_published_vectors_with_segments(tmp_path, monkeypatch):
+    clock, ids, logs = count(1_700_000_000_000_000_000, 1_000), count(1), count(1)
+    monkeypatch.setattr("time.time_ns", lambda: next(clock))
+    monkeypatch.setattr("uuid.uuid4", lambda: uuid.UUID(int=next(ids)))
+    monkeypatch.setattr("secrets.token_hex", lambda n: f"{next(logs):0{2 * n}x}")
+    keys = [bytes(range(32)), bytes(range(32)), bytes(range(64, 96))]
+    private = [Ed25519PrivateKey.from_private_bytes(bytes(range(n, n + 32))) for n in (32, 32, 96)]
+    path = tmp_path / "rotated.jsonl"
+    log = TamperEvidentLog.create(path, keys[0], private[0])
+    log.append("LOGIN", "alice", "Signed in", {"ip": "10.0.0.1"})
+    log.rotate()  # the same keys
+    log.append("LOGIN", "bob")
+    log.rotate(keys[2], private[2])
+    log.append("LOGIN", "carol")
+    made = sorted(p.name for p in tmp_path.iterdir() if p.suffix != ".lock")
+    assert made == sorted(p.name for p in VECTORS.glob("rotated.*")) and len(made) == 6
+    for name in made:
+        assert (tmp_path / name).read_bytes() == (VECTORS / name).read_bytes()
+    public = [key.public_key() for key in private]
+    check_chain_by_the_document(VECTORS, "rotated.jsonl", keys, public)
+    result = verify_log(
+        VECTORS / "rotated.jsonl",
+        key=keys[2],
+        old_keys=[keys[0]],
+        public_key=public[2],
+        old_public_keys=[public[0]],
+    )
+    assert result.valid and result.segments == 3
+
+
 # ---- Content that one side accepts and another cannot read ----
 
 

@@ -11,7 +11,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from .log import IntegrityError, TamperEvidentLog
+from .log import IntegrityError, KeyChangedError, TamperEvidentLog
 
 MIN_TOKEN_LENGTH = 32
 
@@ -43,6 +43,10 @@ def create_app(log: TamperEvidentLog, *, write_token: str, read_token: str) -> F
     def integrity_error(_request, _error) -> JSONResponse:
         return JSONResponse({"detail": "The log failed its integrity check."}, 503)
 
+    @app.exception_handler(KeyChangedError)
+    def key_changed(_request, _error) -> JSONResponse:
+        return JSONResponse({"detail": "The keys were changed. Restart with the new ones."}, 503)
+
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
@@ -50,11 +54,13 @@ def create_app(log: TamperEvidentLog, *, write_token: str, read_token: str) -> F
     @app.post("/entries", status_code=201, dependencies=writer)
     def append(entry: NewEntry) -> dict[str, Any]:
         try:
-            saved = log.append(entry.event_type, entry.actor, entry.description, entry.metadata)
+            saved, segment, head = log.append_with_receipt(
+                entry.event_type, entry.actor, entry.description, entry.metadata
+            )
         except ValueError as e:
             raise HTTPException(422, str(e)) from e
         # The head is the writer's receipt. Later heads must be consistent with it.
-        return {"entry": saved.to_dict(), "head": log.head.to_dict()}
+        return {"segment": segment, "entry": saved.to_dict(), "head": head.to_dict()}
 
     @app.get("/entries", dependencies=reader)
     def list_entries(
@@ -62,16 +68,22 @@ def create_app(log: TamperEvidentLog, *, write_token: str, read_token: str) -> F
         limit: Annotated[int, Query(ge=1, le=1000)] = 100,
         event_type: str | None = None,
         actor: str | None = None,
+        segment: int | None = None,
     ) -> list[dict[str, Any]]:
-        found = log.entries(offset=offset, limit=limit, event_type=event_type, actor=actor)
-        return [e.to_dict() for e in found]
+        try:
+            found = log.entries(
+                offset=offset, limit=limit, event_type=event_type, actor=actor, segment=segment
+            )
+            return [e.to_dict() for e in found]
+        except IndexError as e:
+            raise HTTPException(404, "No such segment.") from e
 
     @app.get("/entries/{entry_id}", dependencies=reader)
     def get_entry(entry_id: str) -> dict[str, Any]:
-        entry = log.find(entry_id)
-        if entry is None:
+        found = log.locate(entry_id)
+        if found is None:
             raise HTTPException(404, "No such entry.")
-        return entry.to_dict()
+        return {"segment": found[0], "entry": found[1].to_dict()}
 
     @app.get("/head", dependencies=reader)
     def head() -> dict[str, Any]:
@@ -83,17 +95,17 @@ def create_app(log: TamperEvidentLog, *, write_token: str, read_token: str) -> F
         return {"valid": result.valid, **vars(result)}
 
     @app.get("/proofs/inclusion/{seq}", dependencies=reader)
-    def inclusion(seq: int) -> dict[str, Any]:
+    def inclusion(seq: int, segment: int | None = None) -> dict[str, Any]:
         try:
-            return log.inclusion_proof(seq)
+            return log.inclusion_proof(seq, segment)
         except IndexError as e:
             raise HTTPException(404, "No such entry.") from e
 
     @app.get("/proofs/consistency/{old_size}", dependencies=reader)
-    def consistency(old_size: int) -> dict[str, Any]:
+    def consistency(old_size: int, segment: int | None = None) -> dict[str, Any]:
         try:
-            return log.consistency_proof(old_size)
-        except ValueError as e:
+            return log.consistency_proof(old_size, segment)
+        except (ValueError, IndexError) as e:
             raise HTTPException(404, "The log never had that size.") from e
 
     return app

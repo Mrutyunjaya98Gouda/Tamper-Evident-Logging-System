@@ -1,4 +1,9 @@
-"""The two signed records: log entries and the head that commits to all of them."""
+"""The two signed records: log entries and the head that commits to all of them.
+
+Two reserved kinds of entries connect the segments of a log. The last entry of a
+finished segment is a :class:`Closing`, the first entry of the next one an
+:class:`Opening`.
+"""
 
 import hashlib
 import hmac
@@ -48,6 +53,11 @@ def check_content(*values: Any) -> None:
 def _mac(key: bytes, purpose: bytes, data: bytes) -> str:
     # The purpose keeps a tag for one kind of record from being valid for another.
     return hmac.new(key, purpose + b"\x00" + data, hashlib.sha256).hexdigest()
+
+
+def mac_key_id(key: bytes) -> str:
+    """Names a MAC key without revealing it."""
+    return _mac(key, b"tamperlog-key-id", b"")
 
 
 def genesis_hash(log_id: str) -> str:
@@ -166,3 +176,84 @@ _HEAD_FIELDS = {
     "log_id": str, "size": int, "root": str, "last_hash": str, "time_ns": int,
     "mac": str, "signature": str, "v": int,
 }  # fmt: skip
+
+
+RESERVED_PREFIX = "tamperlog."
+CLOSE_EVENT = "tamperlog.close"
+OPEN_EVENT = "tamperlog.open"
+
+
+def _check_link(value: Any, fields: dict[str, Any]) -> dict[str, Any]:
+    """``fields`` maps a name to ``int``, or to the allowed lengths of hexadecimal text."""
+    if not isinstance(value, dict) or set(value) != set(fields):
+        raise FormatError("a link between segments has the wrong fields")
+    for name, kind in fields.items():
+        item = value[name]
+        if kind is int:
+            good = type(item) is int and 0 <= item < 2**63
+        else:
+            good = isinstance(item, str) and len(item) in kind and _HEX.fullmatch(item)
+        if not good:
+            raise FormatError(f"wrong {name} in a link between segments")
+    return value
+
+
+@dataclass(frozen=True)
+class Link:
+    """What a segment says about the finished segment before it."""
+
+    log_id: str
+    size: int
+    root: str
+    last_hash: str
+    mac_key: str  # see mac_key_id
+    public_key: str  # Ed25519, 32 bytes in hex. Empty when the segment is not signed.
+
+
+@dataclass(frozen=True)
+class Opening:
+    """The first entry of every segment except the first segment."""
+
+    segment: int
+    previous: Link
+
+    def metadata(self) -> dict[str, Any]:
+        return {"segment": self.segment, "previous": dict(vars(self.previous))}
+
+
+@dataclass(frozen=True)
+class Closing:
+    """The last entry of a finished segment. Without it, missing segments would go unnoticed."""
+
+    next_log_id: str
+    next_mac_key: str
+    next_public_key: str
+
+    def metadata(self) -> dict[str, Any]:
+        return dict(vars(self))
+
+
+_LINK_FIELDS = {
+    "log_id": (32,), "size": int, "root": (64,), "last_hash": (64,),
+    "mac_key": (64,), "public_key": (0, 64),
+}  # fmt: skip
+_CLOSING_FIELDS = {"next_log_id": (32,), "next_mac_key": (64,), "next_public_key": (0, 64)}
+
+
+def read_link(entry: Entry, closing: Closing | None) -> Opening | Closing | None:
+    """The link in a reserved entry, or None for an ordinary entry.
+
+    ``closing`` is the closing entry that came earlier in the same segment, if any.
+    """
+    if closing is not None:
+        raise FormatError("it comes after the end of its segment")
+    if not entry.event_type.startswith(RESERVED_PREFIX):
+        return None
+    if entry.event_type == CLOSE_EVENT:
+        return Closing(**_check_link(entry.metadata, _CLOSING_FIELDS))
+    if entry.event_type != OPEN_EVENT or entry.seq != 0:
+        raise FormatError("its event type is reserved")
+    if set(entry.metadata) != {"segment", "previous"}:
+        raise FormatError("a link between segments has the wrong fields")
+    segment = _check_link({"segment": entry.metadata["segment"]}, {"segment": int})["segment"]
+    return Opening(segment, Link(**_check_link(entry.metadata["previous"], _LINK_FIELDS)))

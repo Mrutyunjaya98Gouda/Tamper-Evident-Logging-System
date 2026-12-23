@@ -45,6 +45,8 @@ If the log was created with `--sign`, pass the signing key to `open` as well. Ot
 | Swap in entries from another log with the same key | MAC key or public key |
 | Restore an older copy of the log **and** its head | An anchor, or the process that is still running |
 | Delete the log and start a new one | An anchor |
+| Remove, exchange or shorten files of a [rotated](#rotation) log | MAC key or public key |
+| Rewrite old files with stolen current keys | The old MAC keys or old public keys |
 
 **An anchor is a head that you stored somewhere else.** Without one, nothing on the same disk can prove that the files were not rolled back together. Save one regularly to a place that the log's machine cannot change:
 
@@ -56,10 +58,25 @@ tamperlog verify logs/audit.log --key ~/.tamperlog/mac.key --anchor anchors/1766
 ### What it does not do
 
 - **It does not prevent tampering.** It makes tampering visible.
-- **It cannot protect against a stolen MAC key.** Whoever has the key can write a new, valid history after the last anchor. Anyone who can write to the log has this key, so keep signing and writing on a separate machine if that matters to you.
+- **It cannot protect against a stolen MAC key.** Whoever has the key can write a new, valid history after the last anchor or the last [change of keys](#rotation). Anyone who can write to the log has this key, so keep signing and writing on a separate machine if that matters to you.
 - **It does not hide entries.** The log is plain JSON.
 - **It does not prove when something happened.** Timestamps come from the machine's clock.
 - **It has had no independent security review.**
+
+## Rotation
+
+A log can continue in a new file, for example when it gets large. The old file is then never written again, and you can archive it.
+
+```bash
+tamperlog rotate logs/audit.log --key ~/.tamperlog/mac.key --signing-key ~/.tamperlog/signing.pem \
+    --new-key-dir ~/.tamperlog-2
+tamperlog verify logs/audit.log --key ~/.tamperlog-2/mac.key --old-key ~/.tamperlog/mac.key
+```
+
+- Without `--new-key-dir`, the keys stay the same. `append` and `serve` can also rotate by themselves: `--segment-mb 100`.
+- **Change the keys to protect the past.** Move the old `mac.key` to the machine that verifies, and delete the old `signing.pem`. Whoever takes over the log's machine later cannot rewrite the older files without being noticed by somebody who has the old `mac.key` or the old `signing.pub.pem`.
+- `verify` checks all files as one log. If you moved the oldest ones to an archive, name the first one that should be there: `--first-segment 3`.
+- Restart programs that write to the log after a change of keys. Until then, they refuse to write.
 
 ## How it works
 
@@ -88,13 +105,15 @@ tamperlog serve logs/audit.log --key ~/.tamperlog/mac.key --signing-key ~/.tampe
 | `GET /head` | read | The current head |
 | `GET /proofs/inclusion/{seq}`, `GET /proofs/consistency/{old_size}` | read | Merkle proofs |
 
+After a rotation, `GET /entries` starts with the oldest file. It and the proofs accept `segment`, and proofs are about the newest segment without it.
+
 The server listens on `127.0.0.1`. To offer it to other machines, put it behind a reverse proxy with TLS.
 
 ## Speed
 
 On a 4-core cloud machine (Xeon at 2.1 GHz, ext4), `benchmarks/bench.py 20000` measured about 650 appends a second, each one flushed to disk, and about 24,000 verified entries a second. Your numbers depend mostly on the disk.
 
-Memory use is about 240 bytes for each entry, for proofs and lookups.
+Memory use is about 240 bytes for each entry of the current segment, for proofs and lookups. Opening a log reads only the current segment, so rotation also limits the start time.
 
 ## Development
 
@@ -104,7 +123,7 @@ pytest
 ruff check . && ruff format --check .
 ```
 
-The tests cover the published Certificate Transparency vectors, random single-byte changes, writers that are killed halfway, four processes writing at once, and an audit during writes. A second implementation of [the file format](docs/FORMAT.md) checks the files without using the package.
+The tests cover the published Certificate Transparency vectors, random single-byte changes, writers that are killed halfway, four processes writing and rotating at once, a rotation that stops before every single change to the disk, forgeries with stolen keys, and an audit during writes. A second implementation of [the file format](docs/FORMAT.md) checks the files without using the package.
 
 **Version 1 logs cannot be read by version 2.** See [CHANGELOG.md](CHANGELOG.md).
 
