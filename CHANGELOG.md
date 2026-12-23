@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.0
+## 2.0.0 (23 December 2026)
 
 The project is now an installable package, `tamperlog`. The file format and the API are new, and version 1 logs cannot be read.
 

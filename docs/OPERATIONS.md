@@ -135,6 +135,18 @@ An auditor needs only the public key: `tamperlog verify /var/lib/tamperlog/audit
 
 Stop the service, make a backup, install the new version, and start the service. The file format stays the same within version 2, so going back is the same with the old version. CI tests both directions with `tests/scripts/upgrade.sh`. Versions before segments cannot continue a log that was rotated.
 
+## Checking a release
+
+Every file of a release has a signed statement of the workflow and the commit that made it. With the [GitHub command line](https://cli.github.com):
+
+```bash
+gh release download v2.0.0 --repo Mrutyunjaya98Gouda/Tamper-Evident-Logging-System
+sha256sum --check SHA256SUMS
+gh attestation verify tamperlog-2.0.0-py3-none-any.whl --repo Mrutyunjaya98Gouda/Tamper-Evident-Logging-System
+```
+
+`tamperlog.cdx.json` lists what an installation with all extras contains.
+
 ## Troubleshooting
 
 | Message | Reason |

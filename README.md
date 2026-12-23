@@ -4,7 +4,7 @@ An append-only audit log for Python. If anyone without the key changes, removes,
 
 [![CI](https://github.com/Mrutyunjaya98Gouda/Tamper-Evident-Logging-System/actions/workflows/ci.yml/badge.svg)](https://github.com/Mrutyunjaya98Gouda/Tamper-Evident-Logging-System/actions/workflows/ci.yml)
 
-**State: beta.** Ten of twelve [readiness gates](docs/READINESS.md) are passed. Supply chain and release need the first release. There has been no independent security review.
+**State: production-ready** by the project's own [twelve gates](docs/READINESS.md), which link to the evidence. There has been **no independent security review**, and nobody is known to use it yet. The newest version is [2.0.0](https://github.com/Mrutyunjaya98Gouda/Tamper-Evident-Logging-System/releases/tag/v2.0.0).
 
 The core has no dependencies. It needs Python 3.11 or later, and is tested on Linux and on Macs with Intel. Macs with Apple silicon are [not proven yet](docs/READINESS.md#not-tested).
 
@@ -22,7 +22,13 @@ tamperlog append logs/audit.log --key ~/.tamperlog/mac.key --signing-key ~/.tamp
 tamperlog verify logs/audit.log --key ~/.tamperlog/mac.key
 ```
 
-This project is not on PyPI. The package `tamperlog` there belongs to somebody else.
+To install the released version instead of the newest code:
+
+```bash
+pip install 'tamperlog[signing] @ https://github.com/Mrutyunjaya98Gouda/Tamper-Evident-Logging-System/releases/download/v2.0.0/tamperlog-2.0.0-py3-none-any.whl'
+```
+
+[Checking a release](docs/OPERATIONS.md#checking-a-release) shows how to check where that file comes from. This project is not on PyPI. The package `tamperlog` there belongs to somebody else.
 
 Now delete the last line of `logs/audit.log` and verify again. It reports that entries were removed from the end, and the exit status is 1.
 
