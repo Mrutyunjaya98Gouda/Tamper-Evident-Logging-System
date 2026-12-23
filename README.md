@@ -2,11 +2,26 @@
 
 An append-only audit log for Python. If anyone without the key changes, removes, reorders or inserts an entry, verification fails. To notice that the whole log was put back to an earlier state, you also need [a copy of a head stored elsewhere](#what-it-detects).
 
-[![CI](https://github.com/Mrutyunjaya98Gouda/Tamper-Evident-Logging-System/actions/workflows/ci.yml/badge.svg)](https://github.com/Mrutyunjaya98Gouda/Tamper-Evident-Logging-System/actions/workflows/ci.yml)
+[![CI](https://github.com/Mrutyunjaya98Gouda/Tamper-Evident-Logging-System/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Mrutyunjaya98Gouda/Tamper-Evident-Logging-System/actions/workflows/ci.yml?query=branch%3Amain)
+[![Release](https://img.shields.io/github/v/release/Mrutyunjaya98Gouda/Tamper-Evident-Logging-System?include_prereleases)](https://github.com/Mrutyunjaya98Gouda/Tamper-Evident-Logging-System/releases)
+[![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
 
 **State: production-ready** by the project's own [twelve gates](docs/READINESS.md), which link to the evidence. There has been **no independent security review**, and nobody is known to use it yet. The newest version is [2.0.0](https://github.com/Mrutyunjaya98Gouda/Tamper-Evident-Logging-System/releases/tag/v2.0.0).
 
 The core has no dependencies. It needs Python 3.11 or later, and is tested on Linux and on Macs with Intel. Macs with Apple silicon are [not proven yet](docs/READINESS.md#not-tested).
+
+This is version 2.0.0 after somebody deleted the newest of two entries:
+
+```console
+$ tamperlog verify logs/audit.log --key ~/.tamperlog/mac.key
+VALID: 2 entries, root dac0f01f1d0699a4b4f23e8e5a732bcfd36390d46cb390ce935f8b6377a0564a
+  note: No anchor was given, so a rollback of the log and its head is not covered.
+$ sed -i '$d' logs/audit.log
+$ tamperlog verify logs/audit.log --key ~/.tamperlog/mac.key
+NOT VALID: 1 entries, root 08aa062d2e7524961487432d3ff44e7c6736e19b8812912dc25e29b21ae32aa0
+  error: The log has 1 entries but the head records 2. Entries were removed from the end.
+  note: No anchor was given, so a rollback of the log and its head is not covered.
+```
 
 ## Try it
 
@@ -45,6 +60,27 @@ assert log.verify().valid
 
 If the log was created with `--sign`, pass the signing key to `open` as well. Otherwise the new head has no signature.
 
+## How it works
+
+```mermaid
+flowchart LR
+    append[append] --> entry["Entry: hash of the entry before it, HMAC tag"]
+    entry --> tree[Merkle tree over all entries]
+    tree --> head["Head: size and root, HMAC tag, Ed25519 signature"]
+    head -- every minute --> witness[(Witness on a second machine)]
+    head -- rotation --> next["Next segment, perhaps with new keys. Names the last root"]
+```
+
+- Every entry holds the SHA-256 of the entry before it and an HMAC-SHA256 tag.
+- A signed **head** records the number of entries and the root of an [RFC 9162](https://www.rfc-editor.org/rfc/rfc9162#section-2.1) Merkle tree. It is replaced after every entry.
+- The head can also carry an Ed25519 signature. An auditor can then verify the whole log with the public key, and cannot write to it.
+- `append` returns only when both the entry and the head are on disk. An interrupted write is repaired on the next start.
+- In a signed log, nothing counts that the signature does not cover, even with a valid HMAC tag.
+- A file lock lets several processes on one machine write to the same log. Do not use it on a network drive.
+- Entries are compared with their hash when they are read. A running process never returns an entry that was changed on disk.
+
+The file format is described in [docs/FORMAT.md](docs/FORMAT.md), with test vectors for other implementations.
+
 ## What it detects
 
 | Attack on the files | Detected with |
@@ -68,7 +104,19 @@ tamperlog head logs/audit.log | ssh backup 'cat >> anchors.jsonl'
 tamperlog verify logs/audit.log --key ~/.tamperlog/mac.key --anchor anchors.jsonl
 ```
 
-### What it does not do
+## Evidence
+
+| Claim | Where it is tested |
+|---|---|
+| Any changed byte is noticed, and so are removed entries | [test_tampering.py](tests/test_tampering.py) |
+| In a signed log, the MAC key alone is not enough to forge entries | [test_partial_thieves.py](tests/test_partial_thieves.py) |
+| A power cut or a killed writer loses no confirmed entry | [test_power_cut.py](tests/test_power_cut.py), simulated |
+| Other programs can read the format | [Format](docs/FORMAT.md) with [test vectors](docs/vectors) |
+| The commands under "Try it" work as written | [readme.sh](tests/scripts/readme.sh), in CI |
+
+The [threat model](docs/THREAT_MODEL.md) names the test for each attacker, and [READINESS.md](docs/READINESS.md#not-tested) what was not tested.
+
+## What it does not do
 
 - **It does not prevent tampering.** It makes tampering visible.
 - **It cannot protect against a stolen MAC key.** Whoever has the key can write a new, valid history after the last anchor or the last [change of keys](#rotation). Anyone who can write to the log has this key, so keep signing and writing on a separate machine if that matters to you.
@@ -113,27 +161,6 @@ If the log was rolled back, replaced or rewritten, `tamperlog anchor` ends with 
 - Entries after the last anchor are not protected. That is at most `--anchor-seconds`, if the witness can be reached. The log goes on without it.
 - The first head is taken on trust, so start the witness together with the log.
 - Whoever steals the token can send false heads. The real log is then refused, which you notice. False heads never make a changed log valid, because `verify` also checks them with your key.
-
-## How it works
-
-```mermaid
-flowchart LR
-    append[append] --> entry["Entry: hash of the entry before it, HMAC tag"]
-    entry --> tree[Merkle tree over all entries]
-    tree --> head["Head: size and root, HMAC tag, Ed25519 signature"]
-    head -- every minute --> witness[(Witness on a second machine)]
-    head -- rotation --> next["Next segment, perhaps with new keys. Names the last root"]
-```
-
-- Every entry holds the SHA-256 of the entry before it and an HMAC-SHA256 tag.
-- A signed **head** records the number of entries and the root of an [RFC 9162](https://www.rfc-editor.org/rfc/rfc9162#section-2.1) Merkle tree. It is replaced after every entry.
-- The head can also carry an Ed25519 signature. An auditor can then verify the whole log with the public key, and cannot write to it.
-- `append` returns only when both the entry and the head are on disk. An interrupted write is repaired on the next start.
-- In a signed log, nothing counts that the signature does not cover, even with a valid HMAC tag.
-- A file lock lets several processes on one machine write to the same log. Do not use it on a network drive.
-- Entries are compared with their hash when they are read. A running process never returns an entry that was changed on disk.
-
-The file format is described in [docs/FORMAT.md](docs/FORMAT.md), with test vectors for other implementations.
 
 ## REST API
 
@@ -183,6 +210,10 @@ The tests cover the published Certificate Transparency vectors, random single-by
 **Version 1 logs cannot be read by version 2.** See [CHANGELOG.md](CHANGELOG.md).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md) for reports of vulnerabilities.
+
+## Documents
+
+[Operations](docs/OPERATIONS.md) · [Threat model](docs/THREAT_MODEL.md) · [Format](docs/FORMAT.md) · [Readiness](docs/READINESS.md) · [Comparison](docs/COMPARISON.md) · [Decisions](docs/DECISIONS.md) · [Changes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Report a vulnerability](SECURITY.md)
 
 ## License
 
