@@ -1,0 +1,28 @@
+name: Something does not work
+description: A fault that is not a vulnerability
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Found a vulnerability? Please follow the
+        [security policy](https://github.com/Mrutyunjaya98Gouda/Tamper-Evident-Logging-System/security/policy) instead.
+  - type: input
+    id: version
+    attributes:
+      label: Version and system
+      description: "`pip show tamperlog`. Also name your operating system."
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Messages
+      description: "Never attach real keys or a log with private data."
+      render: text

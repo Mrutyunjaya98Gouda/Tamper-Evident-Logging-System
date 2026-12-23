@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a vulnerability in private
+    url: https://github.com/Mrutyunjaya98Gouda/Tamper-Evident-Logging-System/security/policy
+    about: Please do not describe a vulnerability in an issue. This page says how to report it.
